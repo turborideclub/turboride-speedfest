@@ -1,0 +1,499 @@
+import "server-only"
+import { randomInt } from "node:crypto"
+import type { PoolClient } from "pg"
+import { pool } from "@/lib/db"
+import { CARS, KM_PER_CAR, DRIVE, carNames, getCity, inr } from "./catalog"
+import { getCityStates, getConfig, quote } from "./config"
+import { getAdminEmail, sendEmail } from "./email"
+import { razorpayCreateLink, razorpayVerify } from "./razorpay"
+import { SEAT_TAKEN_SQL } from "./seats"
+import { getSharedSettings } from "./site-settings"
+
+const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+function randomCode(len: number): string {
+  let s = ""
+  for (let i = 0; i < len; i++) s += ALPHABET[randomInt(ALPHABET.length)]
+  return s
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+const PHONE_RE = /^[6-9]\d{9}$/
+
+export function cleanPhone(raw: string): string {
+  const d = (raw || "").replace(/\D/g, "")
+  if (d.length === 12 && d.startsWith("91")) return d.slice(2)
+  if (d.length === 11 && d.startsWith("0")) return d.slice(1)
+  return d
+}
+
+export type PreRegInput = {
+  city: string
+  cars: string[]
+  isGift: boolean
+  buyer: { name: string; email: string; phone: string }
+  recipient?: { name: string; email: string; phone: string }
+  notifyRecipient?: boolean
+  eligibility: { license: boolean; automatic: boolean }
+}
+
+export type PreRegResult = { ok: true; redirectUrl: string; reference: string } | { ok: false; error: string }
+
+type Person = { name: string; email: string; phone: string }
+
+function validPerson(p: Person | undefined, who: string): Person | string {
+  const name = (p?.name ?? "").trim().replace(/\s+/g, " ")
+  const email = (p?.email ?? "").trim().toLowerCase()
+  const phone = cleanPhone(p?.phone ?? "")
+  if (name.length < 2 || name.length > 80) return `Enter ${who} full name.`
+  if (!EMAIL_RE.test(email) || email.length > 120) return `Enter a valid email address for ${who === "your" ? "you" : "the recipient"}.`
+  if (!PHONE_RE.test(phone)) return `Enter a valid 10-digit Indian mobile number for ${who === "your" ? "you" : "the recipient"}.`
+  return { name, email, phone }
+}
+
+/**
+ * Hold seats and start the ₹1,000-per-car payment. Seats are checked and held inside one
+ * transaction with a per-city lock, so two buyers can never take the last seat together.
+ */
+export async function createPreRegistration(input: PreRegInput, origin: string): Promise<PreRegResult> {
+  const city = getCity(String(input.city ?? ""))
+  if (!city) return { ok: false, error: "Choose your city." }
+
+  const carIds = Array.from(new Set((input.cars ?? []).map(String))).filter((id) => CARS.some((c) => c.id === id))
+  if (carIds.length < 1) return { ok: false, error: "Pick at least one car to continue." }
+  if (carIds.length > CARS.length) return { ok: false, error: `You can pick up to ${CARS.length} cars.` }
+
+  if (!input.eligibility?.license || !input.eligibility?.automatic) {
+    return { ok: false, error: "Confirm both eligibility points to continue." }
+  }
+
+  const buyer = validPerson(input.buyer, "your")
+  if (typeof buyer === "string") return { ok: false, error: buyer }
+
+  const [cfg, cityStates, shared] = await Promise.all([getConfig(), getCityStates(), getSharedSettings()])
+
+  let recipient: Person | null = null
+  if (input.isGift) {
+    if (!cfg.giftingEnabled) return { ok: false, error: "Gifting is not open right now." }
+    const r = validPerson(input.recipient, "the recipient's")
+    if (typeof r === "string") return { ok: false, error: r }
+    recipient = r
+  }
+
+  if (cfg.bookingsPaused) return { ok: false, error: "Pre-registration is paused right now. Please try again later." }
+  const state = cityStates[city.id]
+  if (!state?.preregOpen) return { ok: false, error: `Pre-registration in ${city.name} is paused right now.` }
+  const paused = carIds.filter((id) => state.pausedCars.includes(id))
+  if (paused.length) return { ok: false, error: `${carNames(paused)} ${paused.length === 1 ? "is" : "are"} paused in ${city.name}. Remove ${paused.length === 1 ? "it" : "them"} to continue.` }
+
+  const simulate = shared.paymentSimulation
+  if (!simulate && !(shared.razorpayKeyId && shared.razorpayKeySecret)) {
+    return { ok: false, error: "Payments are unavailable right now. Please try again shortly." }
+  }
+
+  // Light abuse guard: a few live holds per email at most.
+  const live = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM sf_registrations
+      WHERE lower(buyer_email) = $1 AND status = 'pending' AND hold_expires_at > now()`,
+    [buyer.email],
+  )
+  if ((live.rows[0]?.n ?? 0) >= 3) {
+    return { ok: false, error: "You already have spots on hold. Finish that payment, or try again in 30 minutes." }
+  }
+
+  const q = quote(carIds.length, cfg)
+  const discountPerCar = Math.round((cfg.pricePerCar * cfg.discountPercent) / 100)
+  const capacity = cfg.entriesPerCar + cfg.bufferPerCar
+  const holdMs = cfg.holdMinutes * 60_000
+  const regId = `SF-${randomCode(6)}`
+  const payRef = `SFP-${Date.now().toString(36).toUpperCase()}-${randomCode(4)}`
+
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sf_city:${city.id}`])
+    const taken = await client.query<{ car_slug: string; n: number }>(
+      `SELECT e.car_slug, count(*)::int AS n
+         FROM sf_entries e JOIN sf_registrations r ON r.id = e.registration_id
+        WHERE e.city_slug = $1 AND ${SEAT_TAKEN_SQL}
+        GROUP BY e.car_slug`,
+      [city.id],
+    )
+    const takenBy = new Map(taken.rows.map((r) => [r.car_slug, r.n]))
+    const full = carIds.filter((id) => (takenBy.get(id) ?? 0) >= capacity)
+    if (full.length) {
+      await client.query("ROLLBACK")
+      return {
+        ok: false,
+        error: `${carNames(full)} ${full.length === 1 ? "is" : "are"} full in ${city.name}. Remove ${full.length === 1 ? "it" : "them"} to continue.`,
+      }
+    }
+
+    await client.query(
+      `INSERT INTO sf_registrations
+         (id, city_slug, buyer_name, buyer_email, buyer_phone, is_gift, recipient_name, recipient_email,
+          recipient_phone, notify_recipient, car_count, price_per_car, discount_per_car, prereg_per_car,
+          total_amount, prereg_amount, balance_amount, status, hold_expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending', now() + make_interval(secs => $18))`,
+      [
+        regId,
+        city.id,
+        buyer.name,
+        buyer.email,
+        buyer.phone,
+        !!recipient,
+        recipient?.name ?? null,
+        recipient?.email ?? null,
+        recipient?.phone ?? null,
+        !!recipient && !!input.notifyRecipient,
+        carIds.length,
+        cfg.pricePerCar,
+        discountPerCar,
+        cfg.preRegPerCar,
+        q.total,
+        q.preReg,
+        q.balance,
+        holdMs / 1000,
+      ],
+    )
+    for (const carId of carIds) {
+      await client.query(
+        `INSERT INTO sf_entries (registration_id, city_slug, car_slug, status) VALUES ($1, $2, $3, 'held')`,
+        [regId, city.id, carId],
+      )
+    }
+    await client.query(
+      `INSERT INTO sf_payments (id, registration_id, kind, amount, gateway, status)
+       VALUES ($1, $2, 'prereg', $3, $4, 'created')`,
+      [payRef, regId, q.preReg, simulate ? "simulation" : "razorpay"],
+    )
+    await client.query("COMMIT")
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {})
+    console.error("[speedfest] createPreRegistration failed:", err)
+    return { ok: false, error: "Something went wrong. Please try again." }
+  } finally {
+    client.release()
+  }
+
+  const callbackUrl = `${origin}/register/callback?ref=${encodeURIComponent(payRef)}`
+  if (simulate) {
+    return { ok: true, reference: payRef, redirectUrl: `${callbackUrl}&sim=1` }
+  }
+
+  const link = await razorpayCreateLink(
+    { keyId: shared.razorpayKeyId, keySecret: shared.razorpayKeySecret },
+    {
+      reference: payRef,
+      amountPaise: q.preReg * 100,
+      callbackUrl,
+      description: `Speedfest ${city.name} pre-registration, ${carIds.length} car${carIds.length === 1 ? "" : "s"} (${regId})`,
+      // Razorpay needs at least 15 minutes; the link closes when the hold ends.
+      expireBy: new Date(Date.now() + Math.max(holdMs, 16 * 60_000)),
+      customer: buyer,
+    },
+  )
+  if (!link.ok) {
+    console.error("[speedfest] Razorpay link failed:", link.error)
+    await pool
+      .query(`UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`, [regId])
+      .catch(() => {})
+    await pool.query(`UPDATE sf_payments SET status = 'failed', updated_at = now() WHERE id = $1`, [payRef]).catch(() => {})
+    return { ok: false, error: "We could not start the payment. Please try again." }
+  }
+  await pool.query(`UPDATE sf_payments SET gateway_order_id = $2, updated_at = now() WHERE id = $1`, [payRef, link.linkId])
+  return { ok: true, reference: payRef, redirectUrl: link.url }
+}
+
+export type RegistrationView = {
+  id: string
+  cityId: string
+  cityName: string
+  buyerName: string
+  buyerEmail: string
+  isGift: boolean
+  recipientName: string | null
+  cars: { id: string; name: string; gameCode: string | null }[]
+  total: number
+  preReg: number
+  balance: number
+  status: string
+  filled: number
+}
+
+export type SettleResult = { state: "paid" | "pending" | "failed" | "unknown"; registration: RegistrationView | null }
+
+async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): Promise<RegistrationView | null> {
+  const r = await db.query(
+    `SELECT id, city_slug, buyer_name, buyer_email, is_gift, recipient_name, total_amount, prereg_amount,
+            balance_amount, status FROM sf_registrations WHERE id = $1`,
+    [regId],
+  )
+  const row = r.rows[0]
+  if (!row) return null
+  const entries = await db.query<{ car_slug: string; game_code: string | null }>(
+    `SELECT car_slug, game_code FROM sf_entries WHERE registration_id = $1 ORDER BY id`,
+    [regId],
+  )
+  const filled = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM sf_entries e JOIN sf_registrations r ON r.id = e.registration_id
+      WHERE e.city_slug = $1 AND ${SEAT_TAKEN_SQL}`,
+    [row.city_slug],
+  )
+  return {
+    id: row.id,
+    cityId: row.city_slug,
+    cityName: getCity(row.city_slug)?.name ?? row.city_slug,
+    buyerName: row.buyer_name,
+    buyerEmail: row.buyer_email,
+    isGift: row.is_gift,
+    recipientName: row.recipient_name,
+    cars: entries.rows.map((e) => ({
+      id: e.car_slug,
+      name: CARS.find((c) => c.id === e.car_slug)?.name ?? e.car_slug,
+      gameCode: e.game_code,
+    })),
+    total: row.total_amount,
+    preReg: row.prereg_amount,
+    balance: row.balance_amount,
+    status: row.status,
+    filled: filled.rows[0]?.n ?? 0,
+  }
+}
+
+/**
+ * Confirm a payment with the gateway and, if captured, mark the registration paid and issue
+ * game codes. Safe to call any number of times from the callback, the webhook or the
+ * re-check job: only the first successful call changes anything or sends email.
+ */
+export async function settlePayment(reference: string, hint?: { paymentId?: string | null }): Promise<SettleResult> {
+  const p = await pool.query<{
+    id: string
+    registration_id: string | null
+    kind: string
+    amount: number
+    gateway: string
+    gateway_order_id: string | null
+    status: string
+  }>(`SELECT id, registration_id, kind, amount, gateway, gateway_order_id, status FROM sf_payments WHERE id = $1`, [
+    reference,
+  ])
+  const pay = p.rows[0]
+  if (!pay || !pay.registration_id || pay.kind !== "prereg") return { state: "unknown", registration: null }
+
+  if (pay.status === "paid") {
+    return { state: "paid", registration: await loadRegistration(pool, pay.registration_id) }
+  }
+
+  let paid = false
+  let paidPaise = 0
+  let paymentId: string | null = null
+  if (pay.gateway === "simulation") {
+    // Only payments created while simulation was on can settle this way, and only while it still is.
+    const shared = await getSharedSettings()
+    if (shared.paymentSimulation) {
+      paid = true
+      paidPaise = pay.amount * 100
+      paymentId = `SIM-${reference}`
+    }
+  } else if (pay.gateway_order_id) {
+    const shared = await getSharedSettings()
+    const v = await razorpayVerify(
+      { keyId: shared.razorpayKeyId, keySecret: shared.razorpayKeySecret },
+      pay.gateway_order_id,
+      { paymentId: hint?.paymentId ?? null, reference },
+    )
+    if (v.state === "paid") {
+      if (v.amountPaise < pay.amount * 100) {
+        console.error("[speedfest] amount mismatch", { reference, expected: pay.amount * 100, got: v.amountPaise })
+        return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+      }
+      paid = true
+      paidPaise = v.amountPaise
+      paymentId = v.paymentId ?? hint?.paymentId ?? null
+    } else if (v.state === "failed") {
+      await pool.query(`UPDATE sf_payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'created'`, [reference])
+      await pool.query(
+        `UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`,
+        [pay.registration_id],
+      )
+      return { state: "failed", registration: await loadRegistration(pool, pay.registration_id) }
+    }
+  }
+
+  if (!paid) return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+
+  const client = await pool.connect()
+  let firstSettle = false
+  try {
+    await client.query("BEGIN")
+    const locked = await client.query<{ status: string }>(`SELECT status FROM sf_payments WHERE id = $1 FOR UPDATE`, [reference])
+    if (locked.rows[0]?.status !== "paid") {
+      firstSettle = true
+      await client.query(
+        `UPDATE sf_payments SET status = 'paid', amount_paid = $2, gateway_payment_id = $3, paid_at = now(), updated_at = now()
+          WHERE id = $1`,
+        [reference, Math.round(paidPaise / 100), paymentId],
+      )
+      // Money was taken, so the registration is paid even if its hold had lapsed or a link error marked it failed.
+      await client.query(
+        `UPDATE sf_registrations SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = $1`,
+        [pay.registration_id],
+      )
+      const reg = await client.query<{ city_slug: string }>(`SELECT city_slug FROM sf_registrations WHERE id = $1`, [
+        pay.registration_id,
+      ])
+      const cityCode = getCity(reg.rows[0]?.city_slug ?? "")?.code ?? "SF"
+      const entries = await client.query<{ id: string }>(
+        `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' ORDER BY id`,
+        [pay.registration_id],
+      )
+      for (const e of entries.rows) {
+        // Retry on the (very unlikely) clash of a random code.
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const code = `SF-${cityCode}-${randomCode(4)}`
+          const up = await client.query(
+            `UPDATE sf_entries SET status = 'prereg_paid', game_code = $2
+              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $2)`,
+            [e.id, code],
+          )
+          if (up.rowCount) break
+        }
+      }
+    }
+    await client.query("COMMIT")
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {})
+    console.error("[speedfest] settle failed:", err)
+    return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+  } finally {
+    client.release()
+  }
+
+  const view = await loadRegistration(pool, pay.registration_id)
+  if (firstSettle && view) {
+    await sendConfirmationEmails(view.id).catch((err) => console.error("[speedfest] confirmation emails failed:", err))
+  }
+  return { state: "paid", registration: view }
+}
+
+async function sendConfirmationEmails(regId: string) {
+  // Claim the send so a parallel settle never emails twice.
+  const claim = await pool.query(
+    `UPDATE sf_registrations SET confirmation_sent_at = now() WHERE id = $1 AND confirmation_sent_at IS NULL RETURNING id`,
+    [regId],
+  )
+  if (!claim.rowCount) return
+  const full = await pool.query(`SELECT * FROM sf_registrations WHERE id = $1`, [regId])
+  const r = full.rows[0]
+  const view = await loadRegistration(pool, regId)
+  if (!r || !view) return
+  const [cfg] = await Promise.all([getConfig()])
+  const cars = view.cars.map((c) => c.name)
+  const codes = view.cars.map((c) => `${c.name}: ${c.gameCode ?? "(issued shortly)"}`).join("\n")
+  const carLine = carNames(view.cars.map((c) => c.id))
+  const driver = view.isGift ? (view.recipientName ?? "your recipient") : "you"
+
+  const buyerBody = [
+    `Hi ${r.buyer_name},`,
+    "",
+    `You are on the grid. We received ${inr(r.prereg_amount)} and your spot in ${view.cityName} is held for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`,
+    "",
+    `Reference: ${view.id}`,
+    `Cars: ${cars.length} (${DRIVE.lapsPerCar} laps, ${KM_PER_CAR} km in each)`,
+    `Total price: ${inr(r.total_amount)} including GST, after the ${cfg.discountPercent}% Early Bird Discount`,
+    `Paid today: ${inr(r.prereg_amount)}`,
+    `Balance: ${inr(r.balance_amount)}, due only when ${view.cityName} fills its ${cfg.entriesPerCar * CARS.length} entries. We will email you when it does.`,
+    "Nothing to pay on event day.",
+    "",
+    "Your COINRUSH game codes (1 per car):",
+    codes,
+    "Play at https://game.turboridesupercars.com. The top 10 scorers each win an iPhone 18 Pro Max.",
+    "",
+    `If ${view.cityName} does not fill all its entries within ${cfg.daysToFill} days, you get a full refund, or you can move to another city.`,
+    "",
+    `Questions? Reply to this email or WhatsApp us on +91 8951806104.`,
+    "",
+    "Team Turboride",
+  ].join("\n")
+  await sendEmail({
+    to: r.buyer_email,
+    subject: `You are on the grid: Speedfest ${view.cityName} (${view.id})`,
+    body: buyerBody,
+  })
+
+  if (r.is_gift && r.notify_recipient && r.recipient_email) {
+    await sendEmail({
+      to: r.recipient_email,
+      subject: `${r.buyer_name} pre-registered you for Turboride Speedfest`,
+      body: [
+        `Hi ${r.recipient_name},`,
+        "",
+        `${r.buyer_name} has pre-registered a Turboride Speedfest drive for you in ${view.cityName}: the ${carLine}, ${DRIVE.lapsPerCar} laps in each car.`,
+        "",
+        `Speedfest opens in ${view.cityName} once the city fills its entries. We will email you the date and venue.`,
+        "",
+        "Your COINRUSH game codes (1 per car):",
+        codes,
+        "Play at https://game.turboridesupercars.com.",
+        "",
+        "To drive you need a valid LMV driving license (1+ years) and experience driving an automatic car.",
+        "",
+        "Team Turboride",
+      ].join("\n"),
+    })
+  }
+
+  const adminEmail = await getAdminEmail()
+  await sendEmail({
+    to: adminEmail,
+    subject: `New Speedfest pre-registration: ${view.cityName}, ${cars.length} car${cars.length === 1 ? "" : "s"} (${view.id})`,
+    body: [
+      `Reference: ${view.id}`,
+      `City: ${view.cityName} (${view.filled} entries filled)`,
+      `Buyer: ${r.buyer_name}, ${r.buyer_email}, +91 ${r.buyer_phone}`,
+      view.isGift ? `Gift for: ${r.recipient_name}, ${r.recipient_email}, +91 ${r.recipient_phone}` : "Driving: buyer",
+      `Cars: ${carLine}`,
+      `Paid today: ${inr(r.prereg_amount)} · Balance later: ${inr(r.balance_amount)} · Total: ${inr(r.total_amount)}`,
+      `Driver: ${driver}`,
+    ].join("\n"),
+  })
+}
+
+/** Safety net: re-check recent unconfirmed payments with the gateway. */
+export async function reconcilePayments(): Promise<{ checked: number; settled: string[] }> {
+  const res = await pool.query<{ id: string }>(
+    `SELECT id FROM sf_payments
+      WHERE status = 'created' AND gateway = 'razorpay' AND gateway_order_id IS NOT NULL
+        AND created_at < now() - interval '2 minutes'
+        AND created_at > now() - interval '48 hours'
+      ORDER BY created_at DESC LIMIT 50`,
+  )
+  const settled: string[] = []
+  for (const row of res.rows) {
+    try {
+      const r = await settlePayment(row.id)
+      if (r.state === "paid") settled.push(row.id)
+    } catch (err) {
+      console.error("[speedfest] reconcile error", row.id, err)
+    }
+  }
+  return { checked: res.rows.length, settled }
+}
+
+let lastBackgroundCheck = 0
+
+/**
+ * Called after page renders (via next/server `after`), at most every 2 minutes per server
+ * instance, so a paid-but-unconfirmed order is picked up even without the webhook.
+ */
+export async function reconcileInBackground(): Promise<void> {
+  const now = Date.now()
+  if (now - lastBackgroundCheck < 120_000) return
+  lastBackgroundCheck = now
+  try {
+    const r = await reconcilePayments()
+    if (r.settled.length) console.log("[speedfest] background re-check confirmed:", r.settled.join(", "))
+  } catch (err) {
+    console.error("[speedfest] background re-check failed:", err)
+  }
+}
