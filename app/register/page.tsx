@@ -3,6 +3,7 @@ import { reconcileInBackground } from "@/lib/speedfest/registrations"
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
 import { SiteFooter } from "@/components/landing/site-footer"
+import { SpotAlerts } from "@/components/landing/spot-alerts"
 import { RegisterForm } from "@/components/register/register-form"
 import { SimpleHeader } from "@/components/register/simple-header"
 import { CARS, getCity } from "@/lib/speedfest/catalog"
@@ -62,6 +63,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
         )}
       </main>
       <SiteFooter />
+      <SpotAlerts />
     </>
   )
 }

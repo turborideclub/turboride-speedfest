@@ -11,10 +11,14 @@ export type SpeedfestConfig = {
   bookingsPaused: boolean
   /** Buyers can pre-register a drive for someone else. */
   giftingEnabled: boolean
+  /** Visitors see a small alert when someone picks a car (real recent sign-ups only). */
+  spotAlertsEnabled: boolean
   /** Entries per car in each city (5 cars × 50 = 250 per city). */
   entriesPerCar: number
   /** Extra entries a sold-out car still accepts, to cover refunds. */
   bufferPerCar: number
+  /** The most drivers who can confirm a car with the second payment, per city. */
+  paidSeatsPerCar: number
   /** Refund window if a city does not fill in time. */
   daysToFill: number
   /** List price per car, including GST (rupees). */
@@ -31,8 +35,10 @@ export type SpeedfestConfig = {
 export const DEFAULT_CONFIG: SpeedfestConfig = {
   bookingsPaused: false,
   giftingEnabled: true,
+  spotAlertsEnabled: true,
   entriesPerCar: 50,
   bufferPerCar: 0,
+  paidSeatsPerCar: 50,
   daysToFill: 90,
   pricePerCar: 25000,
   discountPercent: 20,

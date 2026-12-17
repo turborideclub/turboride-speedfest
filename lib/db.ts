@@ -8,11 +8,11 @@ function createPool(): Pool {
     return new Pool()
   }
   const cleanUrl = url.replace(/([?&])sslmode=[^&]*(&|$)/, "$1").replace(/[?&]$/, "")
+  // A local database (development and tests) has no TLS; every hosted one does.
+  const local = /@(localhost|127\.0\.0\.1)(:\d+)?\//.test(url) || /[?&]sslmode=disable/.test(url)
   return new Pool({
     connectionString: cleanUrl,
-    ssl: {
-      rejectUnauthorized: false,
-    },
+    ssl: local ? false : { rejectUnauthorized: false },
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,

@@ -10,6 +10,7 @@ import { HowItWorks } from "@/components/landing/how-it-works"
 import { PerksSection } from "@/components/landing/perks"
 import { RegisterTeaser } from "@/components/landing/register-teaser"
 import { SiteFooter } from "@/components/landing/site-footer"
+import { SpotAlerts } from "@/components/landing/spot-alerts"
 import { SiteHeader } from "@/components/landing/site-header"
 import { CARS, CITIES, inr, inrK } from "@/lib/speedfest/catalog"
 import { getCityStates, getConfig } from "@/lib/speedfest/config"
@@ -59,6 +60,7 @@ export default async function HomePage() {
         <ClosingCta />
       </main>
       <SiteFooter />
+      <SpotAlerts />
     </>
   )
 }

@@ -4,20 +4,21 @@ import type { PoolClient } from "pg"
 import { pool } from "@/lib/db"
 import { CARS, KM_PER_CAR, DRIVE, carNames, getCity, inr } from "./catalog"
 import { getCityStates, getConfig, quote } from "./config"
+import { getAlertAdmin } from "./admin/auth"
 import { getAdminEmail, sendEmail } from "./email"
 import { razorpayCreateLink, razorpayVerify } from "./razorpay"
 import { SEAT_TAKEN_SQL } from "./seats"
 import { getSharedSettings } from "./site-settings"
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-function randomCode(len: number): string {
+export function randomCode(len: number): string {
   let s = ""
   for (let i = 0; i < len; i++) s += ALPHABET[randomInt(ALPHABET.length)]
   return s
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
-const PHONE_RE = /^[6-9]\d{9}$/
+export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+export const PHONE_RE = /^[6-9]\d{9}$/
 
 export function cleanPhone(raw: string): string {
   const d = (raw || "").replace(/\D/g, "")
@@ -38,9 +39,9 @@ export type PreRegInput = {
 
 export type PreRegResult = { ok: true; redirectUrl: string; reference: string } | { ok: false; error: string }
 
-type Person = { name: string; email: string; phone: string }
+export type Person = { name: string; email: string; phone: string }
 
-function validPerson(p: Person | undefined, who: string): Person | string {
+export function validPerson(p: Person | undefined, who: string): Person | string {
   const name = (p?.name ?? "").trim().replace(/\s+/g, " ")
   const email = (p?.email ?? "").trim().toLowerCase()
   const phone = cleanPhone(p?.phone ?? "")
@@ -204,6 +205,37 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
   return { ok: true, reference: payRef, redirectUrl: link.url }
 }
 
+/**
+ * Marks a registration's held entries as paid and gives each one a COINRUSH game code
+ * (SF-BLR-XXXX). Run inside the caller's transaction.
+ */
+export async function issueGameCodes(
+  client: Pick<PoolClient, "query">,
+  regId: string,
+  citySlug: string,
+  status: "prereg_paid" | "confirmed",
+): Promise<void> {
+  const cityCode = getCity(citySlug)?.code ?? "SF"
+  const entries = await client.query<{ id: string }>(
+    `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' ORDER BY id`,
+    [regId],
+  )
+  for (const e of entries.rows) {
+    let done = false
+    // Retry on the (very unlikely) clash of a random code.
+    for (let attempt = 0; attempt < 5 && !done; attempt++) {
+      const code = `SF-${cityCode}-${randomCode(4)}`
+      const up = await client.query(
+        `UPDATE sf_entries SET status = $3, game_code = $2
+          WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $2)`,
+        [e.id, code, status],
+      )
+      done = (up.rowCount ?? 0) > 0
+    }
+    if (!done) await client.query(`UPDATE sf_entries SET status = $2 WHERE id = $1`, [e.id, status])
+  }
+}
+
 export type RegistrationView = {
   id: string
   cityId: string
@@ -342,23 +374,7 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
       const reg = await client.query<{ city_slug: string }>(`SELECT city_slug FROM sf_registrations WHERE id = $1`, [
         pay.registration_id,
       ])
-      const cityCode = getCity(reg.rows[0]?.city_slug ?? "")?.code ?? "SF"
-      const entries = await client.query<{ id: string }>(
-        `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' ORDER BY id`,
-        [pay.registration_id],
-      )
-      for (const e of entries.rows) {
-        // Retry on the (very unlikely) clash of a random code.
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const code = `SF-${cityCode}-${randomCode(4)}`
-          const up = await client.query(
-            `UPDATE sf_entries SET status = 'prereg_paid', game_code = $2
-              WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $2)`,
-            [e.id, code],
-          )
-          if (up.rowCount) break
-        }
-      }
+      await issueGameCodes(client, pay.registration_id, reg.rows[0]?.city_slug ?? "", "prereg_paid")
     }
     await client.query("COMMIT")
   } catch (err) {
@@ -376,46 +392,64 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
   return { state: "paid", registration: view }
 }
 
-async function sendConfirmationEmails(regId: string) {
-  // Claim the send so a parallel settle never emails twice.
-  const claim = await pool.query(
-    `UPDATE sf_registrations SET confirmation_sent_at = now() WHERE id = $1 AND confirmation_sent_at IS NULL RETURNING id`,
-    [regId],
-  )
-  if (!claim.rowCount) return
+/**
+ * Buyer (and gift recipient) confirmation, plus the admin alert. The first send is claimed
+ * so a parallel settle never emails twice; `resend` (from the admin) skips the claim and
+ * the admin alert.
+ */
+export async function sendConfirmationEmails(regId: string, opts: { resend?: boolean } = {}): Promise<boolean> {
+  if (!opts.resend) {
+    const claim = await pool.query(
+      `UPDATE sf_registrations SET confirmation_sent_at = now() WHERE id = $1 AND confirmation_sent_at IS NULL RETURNING id`,
+      [regId],
+    )
+    if (!claim.rowCount) return false
+  }
   const full = await pool.query(`SELECT * FROM sf_registrations WHERE id = $1`, [regId])
   const r = full.rows[0]
   const view = await loadRegistration(pool, regId)
-  if (!r || !view) return
-  const [cfg] = await Promise.all([getConfig()])
+  if (!r || !view) return false
+  const cfg = await getConfig()
   const cars = view.cars.map((c) => c.name)
   const codes = view.cars.map((c) => `${c.name}: ${c.gameCode ?? "(issued shortly)"}`).join("\n")
   const carLine = carNames(view.cars.map((c) => c.id))
   const driver = view.isGift ? (view.recipientName ?? "your recipient") : "you"
 
+  const fullyPaid = Boolean(r.balance_paid_at)
+  const discountPct = r.price_per_car > 0 ? Math.round((r.discount_per_car / r.price_per_car) * 100) : 0
   const buyerBody = [
     `Hi ${r.buyer_name},`,
     "",
-    `You are on the grid. We received ${inr(r.prereg_amount)} and your spot in ${view.cityName} is held for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`,
+    fullyPaid
+      ? `You are on the grid. We received ${inr(r.total_amount)} and your seats in ${view.cityName} are confirmed for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`
+      : `You are on the grid. We received ${inr(r.prereg_amount)} and your spot in ${view.cityName} is held for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`,
     "",
     `Reference: ${view.id}`,
     `Cars: ${cars.length} (${DRIVE.lapsPerCar} laps, ${KM_PER_CAR} km in each)`,
-    `Total price: ${inr(r.total_amount)} including GST, after the ${cfg.discountPercent}% Early Bird Discount`,
-    `Paid today: ${inr(r.prereg_amount)}`,
-    `Balance: ${inr(r.balance_amount)}, due only when ${view.cityName} fills its ${cfg.entriesPerCar * CARS.length} entries. We will email you when it does.`,
-    "Nothing to pay on event day.",
+    `Total price: ${inr(r.total_amount)} including GST${discountPct > 0 ? `, after the ${discountPct}% Early Bird Discount` : ""}`,
+    ...(fullyPaid
+      ? [`Paid: ${inr(r.total_amount)}. Nothing more to pay.`]
+      : [
+          `Paid today: ${inr(r.prereg_amount)}`,
+          `Balance: ${inr(r.balance_amount)}, due only when ${view.cityName} fills its ${cfg.entriesPerCar * CARS.length} entries. We will email you when it does.`,
+          "Nothing to pay on event day.",
+        ]),
     "",
     "Your COINRUSH game codes (1 per car):",
     codes,
     "Play at https://game.turboridesupercars.com. The top 10 scorers each win an iPhone 18 Pro Max.",
     "",
-    `If ${view.cityName} does not fill all its entries within ${cfg.daysToFill} days, you get a full refund, or you can move to another city.`,
-    "",
+    ...(fullyPaid
+      ? []
+      : [
+          `If ${view.cityName} does not fill all its entries within ${cfg.daysToFill} days, you get a full refund, or you can move to another city.`,
+          "",
+        ]),
     `Questions? Reply to this email or WhatsApp us on +91 8951806104.`,
     "",
     "Team Turboride",
   ].join("\n")
-  await sendEmail({
+  const buyerSent = await sendEmail({
     to: r.buyer_email,
     subject: `You are on the grid: Speedfest ${view.cityName} (${view.id})`,
     body: buyerBody,
@@ -443,7 +477,10 @@ async function sendConfirmationEmails(regId: string) {
     })
   }
 
-  const adminEmail = await getAdminEmail()
+  if (opts.resend) return buyerSent.ok
+  const alertAdmin = await getAlertAdmin()
+  if (alertAdmin && !alertAdmin.notifyOnBooking) return buyerSent.ok
+  const adminEmail = alertAdmin?.email || (await getAdminEmail())
   await sendEmail({
     to: adminEmail,
     subject: `New Speedfest pre-registration: ${view.cityName}, ${cars.length} car${cars.length === 1 ? "" : "s"} (${view.id})`,
@@ -453,10 +490,16 @@ async function sendConfirmationEmails(regId: string) {
       `Buyer: ${r.buyer_name}, ${r.buyer_email}, +91 ${r.buyer_phone}`,
       view.isGift ? `Gift for: ${r.recipient_name}, ${r.recipient_email}, +91 ${r.recipient_phone}` : "Driving: buyer",
       `Cars: ${carLine}`,
-      `Paid today: ${inr(r.prereg_amount)} · Balance later: ${inr(r.balance_amount)} · Total: ${inr(r.total_amount)}`,
+      fullyPaid
+        ? `Paid in full: ${inr(r.total_amount)}`
+        : `Paid today: ${inr(r.prereg_amount)} · Balance later: ${inr(r.balance_amount)} · Total: ${inr(r.total_amount)}`,
       `Driver: ${driver}`,
-    ].join("\n"),
+      r.added_by_admin ? "Added by hand in the admin." : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
   })
+  return buyerSent.ok
 }
 
 /** Safety net: re-check recent unconfirmed payments with the gateway. */
