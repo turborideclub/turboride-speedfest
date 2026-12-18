@@ -9,6 +9,7 @@ import { getAdminEmail, sendEmail } from "./email"
 import { razorpayCreateLink, razorpayVerify } from "./razorpay"
 import { SEAT_TAKEN_SQL } from "./seats"
 import { getSharedSettings } from "./site-settings"
+import { sendAddedCarsEmails, sendBalanceEmails } from "./member-emails"
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 export function randomCode(len: number): string {
@@ -207,18 +208,22 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
 
 /**
  * Marks a registration's held entries as paid and gives each one a COINRUSH game code
- * (SF-BLR-XXXX). Run inside the caller's transaction.
+ * (SF-BLR-XXXX). Without a payment id it takes the sign-up entries; with one, only the cars
+ * that payment added in the members area. Run inside the caller's transaction.
  */
 export async function issueGameCodes(
   client: Pick<PoolClient, "query">,
   regId: string,
   citySlug: string,
   status: "prereg_paid" | "confirmed",
+  paymentId: string | null = null,
 ): Promise<void> {
   const cityCode = getCity(citySlug)?.code ?? "SF"
   const entries = await client.query<{ id: string }>(
-    `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' ORDER BY id`,
-    [regId],
+    paymentId
+      ? `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' AND payment_id = $2 ORDER BY id`
+      : `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' AND payment_id IS NULL ORDER BY id`,
+    paymentId ? [regId, paymentId] : [regId],
   )
   for (const e of entries.rows) {
     let done = false
@@ -226,13 +231,13 @@ export async function issueGameCodes(
     for (let attempt = 0; attempt < 5 && !done; attempt++) {
       const code = `SF-${cityCode}-${randomCode(4)}`
       const up = await client.query(
-        `UPDATE sf_entries SET status = $3, game_code = $2
+        `UPDATE sf_entries SET status = $3, game_code = $2, hold_expires_at = NULL
           WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $2)`,
         [e.id, code, status],
       )
       done = (up.rowCount ?? 0) > 0
     }
-    if (!done) await client.query(`UPDATE sf_entries SET status = $2 WHERE id = $1`, [e.id, status])
+    if (!done) await client.query(`UPDATE sf_entries SET status = $2, hold_expires_at = NULL WHERE id = $1`, [e.id, status])
   }
 }
 
@@ -252,7 +257,22 @@ export type RegistrationView = {
   filled: number
 }
 
-export type SettleResult = { state: "paid" | "pending" | "failed" | "unknown"; registration: RegistrationView | null }
+export type PaymentKind = "prereg" | "balance" | "addon"
+
+export type SettleResult = {
+  state: "paid" | "pending" | "failed" | "unknown"
+  registration: RegistrationView | null
+  kind?: PaymentKind
+}
+
+/** What a balance or add-cars payment covers (sf_payments.detail). */
+export type PaymentDetail = {
+  cars?: string[]
+  /** Add-cars only: the booking was already paid in full, so the new cars are paid in full too. */
+  full?: boolean
+  /** Payment link, so an open payment can be resumed instead of paying twice. */
+  url?: string
+}
 
 async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): Promise<RegistrationView | null> {
   const r = await db.query(
@@ -263,7 +283,8 @@ async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): P
   const row = r.rows[0]
   if (!row) return null
   const entries = await db.query<{ car_slug: string; game_code: string | null }>(
-    `SELECT car_slug, game_code FROM sf_entries WHERE registration_id = $1 ORDER BY id`,
+    `SELECT car_slug, game_code FROM sf_entries
+      WHERE registration_id = $1 AND NOT (status = 'held' AND payment_id IS NOT NULL) ORDER BY id`,
     [regId],
   )
   const filled = await db.query<{ n: number }>(
@@ -306,14 +327,18 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
     gateway: string
     gateway_order_id: string | null
     status: string
-  }>(`SELECT id, registration_id, kind, amount, gateway, gateway_order_id, status FROM sf_payments WHERE id = $1`, [
+    detail: PaymentDetail | null
+  }>(`SELECT id, registration_id, kind, amount, gateway, gateway_order_id, status, detail FROM sf_payments WHERE id = $1`, [
     reference,
   ])
   const pay = p.rows[0]
-  if (!pay || !pay.registration_id || pay.kind !== "prereg") return { state: "unknown", registration: null }
+  if (!pay || !pay.registration_id || !["prereg", "balance", "addon"].includes(pay.kind)) {
+    return { state: "unknown", registration: null }
+  }
+  const kind = pay.kind as PaymentKind
 
   if (pay.status === "paid") {
-    return { state: "paid", registration: await loadRegistration(pool, pay.registration_id) }
+    return { state: "paid", kind, registration: await loadRegistration(pool, pay.registration_id) }
   }
 
   let paid = false
@@ -337,22 +362,27 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
     if (v.state === "paid") {
       if (v.amountPaise < pay.amount * 100) {
         console.error("[speedfest] amount mismatch", { reference, expected: pay.amount * 100, got: v.amountPaise })
-        return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+        return { state: "pending", kind, registration: await loadRegistration(pool, pay.registration_id) }
       }
       paid = true
       paidPaise = v.amountPaise
       paymentId = v.paymentId ?? hint?.paymentId ?? null
     } else if (v.state === "failed") {
       await pool.query(`UPDATE sf_payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'created'`, [reference])
-      await pool.query(
-        `UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`,
-        [pay.registration_id],
-      )
-      return { state: "failed", registration: await loadRegistration(pool, pay.registration_id) }
+      if (kind === "prereg") {
+        await pool.query(
+          `UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`,
+          [pay.registration_id],
+        )
+      } else if (kind === "addon") {
+        // Free the seats the add-cars payment was holding.
+        await pool.query(`DELETE FROM sf_entries WHERE payment_id = $1 AND status = 'held'`, [reference])
+      }
+      return { state: "failed", kind, registration: await loadRegistration(pool, pay.registration_id) }
     }
   }
 
-  if (!paid) return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+  if (!paid) return { state: "pending", kind, registration: await loadRegistration(pool, pay.registration_id) }
 
   const client = await pool.connect()
   let firstSettle = false
@@ -366,30 +396,116 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
           WHERE id = $1`,
         [reference, Math.round(paidPaise / 100), paymentId],
       )
-      // Money was taken, so the registration is paid even if its hold had lapsed or a link error marked it failed.
-      await client.query(
-        `UPDATE sf_registrations SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = $1`,
-        [pay.registration_id],
-      )
-      const reg = await client.query<{ city_slug: string }>(`SELECT city_slug FROM sf_registrations WHERE id = $1`, [
-        pay.registration_id,
-      ])
-      await issueGameCodes(client, pay.registration_id, reg.rows[0]?.city_slug ?? "", "prereg_paid")
+      if (kind === "prereg") {
+        // Money was taken, so the registration is paid even if its hold had lapsed or a link error marked it failed.
+        await client.query(
+          `UPDATE sf_registrations SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = $1`,
+          [pay.registration_id],
+        )
+        const reg = await client.query<{ city_slug: string }>(`SELECT city_slug FROM sf_registrations WHERE id = $1`, [
+          pay.registration_id,
+        ])
+        await issueGameCodes(client, pay.registration_id, reg.rows[0]?.city_slug ?? "", "prereg_paid")
+      } else if (kind === "balance") {
+        await applyBalance(client, pay.registration_id, pay.detail)
+      } else {
+        await applyAddedCars(client, pay.registration_id, reference, pay.detail)
+      }
     }
     await client.query("COMMIT")
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {})
     console.error("[speedfest] settle failed:", err)
-    return { state: "pending", registration: await loadRegistration(pool, pay.registration_id) }
+    return { state: "pending", kind, registration: await loadRegistration(pool, pay.registration_id) }
   } finally {
     client.release()
   }
 
   const view = await loadRegistration(pool, pay.registration_id)
   if (firstSettle && view) {
-    await sendConfirmationEmails(view.id).catch((err) => console.error("[speedfest] confirmation emails failed:", err))
+    const send =
+      kind === "prereg"
+        ? sendConfirmationEmails(view.id)
+        : kind === "balance"
+          ? sendBalanceEmails(view.id, Math.round(paidPaise / 100))
+          : sendAddedCarsEmails(view.id, pay.detail?.cars ?? [], Math.round(paidPaise / 100))
+    await send.catch((err) => console.error(`[speedfest] ${kind} emails failed:`, err))
   }
-  return { state: "paid", registration: view }
+  return { state: "paid", kind, registration: view }
+}
+
+/** Second payment: the booking is paid in full and its seats are confirmed. In the settle transaction. */
+async function applyBalance(client: Pick<PoolClient, "query">, regId: string, detail: PaymentDetail | null) {
+  const r = await client.query<{ status: string; balance_paid_at: Date | null }>(
+    `SELECT status, balance_paid_at FROM sf_registrations WHERE id = $1 FOR UPDATE`,
+    [regId],
+  )
+  const row = r.rows[0]
+  if (!row) return
+  if (row.balance_paid_at) {
+    console.error("[speedfest] second payment received twice; refund one in Razorpay", { regId })
+    return
+  }
+  if (row.status !== "paid") console.error("[speedfest] second payment on a booking that is not paid", { regId, status: row.status })
+  await client.query(`UPDATE sf_registrations SET balance_paid_at = now(), updated_at = now() WHERE id = $1`, [regId])
+  const cars = detail?.cars?.length ? detail.cars : null
+  await client.query(
+    cars
+      ? `UPDATE sf_entries SET status = 'confirmed' WHERE registration_id = $1 AND status = 'prereg_paid' AND car_slug = ANY($2::text[])`
+      : `UPDATE sf_entries SET status = 'confirmed' WHERE registration_id = $1 AND status = 'prereg_paid'`,
+    cars ? [regId, cars] : [regId],
+  )
+}
+
+/**
+ * Cars added in the members area: claim (or, if the hold was cleared, re-create) the held
+ * entries, issue their game codes and add them to the booking's totals. In the settle transaction.
+ */
+async function applyAddedCars(client: Pick<PoolClient, "query">, regId: string, reference: string, detail: PaymentDetail | null) {
+  const r = await client.query<{
+    status: string
+    city_slug: string
+    price_per_car: number
+    discount_per_car: number
+    prereg_per_car: number
+  }>(`SELECT status, city_slug, price_per_car, discount_per_car, prereg_per_car FROM sf_registrations WHERE id = $1 FOR UPDATE`, [regId])
+  const reg = r.rows[0]
+  if (!reg) return
+  if (reg.status !== "paid") {
+    console.error("[speedfest] add-cars payment on a booking that is not paid; refund it in Razorpay", { regId, reference })
+    return
+  }
+  let applied = 0
+  for (const car of detail?.cars ?? []) {
+    if (!CARS.some((c) => c.id === car)) continue
+    const e = await client.query<{ id: string; status: string }>(
+      `SELECT id, status FROM sf_entries WHERE registration_id = $1 AND car_slug = $2`,
+      [regId, car],
+    )
+    const entry = e.rows[0]
+    if (!entry) {
+      await client.query(
+        `INSERT INTO sf_entries (registration_id, city_slug, car_slug, status, added_later, payment_id) VALUES ($1, $2, $3, 'held', true, $4)`,
+        [regId, reg.city_slug, car, reference],
+      )
+      applied++
+    } else if (entry.status === "held") {
+      await client.query(`UPDATE sf_entries SET payment_id = $2, added_later = true WHERE id = $1`, [entry.id, reference])
+      applied++
+    } else {
+      console.error("[speedfest] add-cars payment for a car already in the booking; refund it in Razorpay", { regId, car, reference })
+    }
+  }
+  if (!applied) return
+  await issueGameCodes(client, regId, reg.city_slug, detail?.full ? "confirmed" : "prereg_paid", reference)
+  const net = reg.price_per_car - reg.discount_per_car
+  await client.query(
+    `UPDATE sf_registrations
+        SET car_count = car_count + $2, total_amount = total_amount + $3, prereg_amount = prereg_amount + $4,
+            balance_amount = balance_amount + $5, updated_at = now()
+      WHERE id = $1`,
+    [regId, applied, applied * net, applied * reg.prereg_per_car, applied * Math.max(0, net - reg.prereg_per_car)],
+  )
 }
 
 /**

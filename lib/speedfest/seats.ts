@@ -4,12 +4,14 @@ import { pool } from "@/lib/db"
 import { CARS, CITIES } from "./catalog"
 
 /**
- * An entry takes a seat when its pre-registration is paid, or while its registration is
- * still pending and the hold has not expired (the buyer is on the payment page).
+ * An entry takes a seat when it is paid, or while its payment is still open: a new sign-up
+ * whose registration hold has not expired, or a car being added in the members area
+ * (its own hold on the entry). Needs the entry as `e` and its registration as `r`.
  */
 export const SEAT_TAKEN_SQL = `(
   e.status IN ('prereg_paid', 'confirmed')
   OR (e.status = 'held' AND r.status = 'pending' AND r.hold_expires_at > now())
+  OR (e.status = 'held' AND e.hold_expires_at > now())
 )`
 
 export type CitySeats = { filled: number; perCar: Record<string, number> }

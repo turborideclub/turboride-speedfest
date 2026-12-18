@@ -10,6 +10,7 @@ import {
   sendConfirmationEmails,
   validPerson,
 } from "../registrations"
+import { SEAT_TAKEN_SQL } from "../seats"
 import { logAdmin, type Admin } from "./auth"
 
 /**
@@ -130,7 +131,8 @@ const LIST_SELECT = `
          r.total_amount, coalesce(r.paid_at, r.created_at) AS booked_on, r.added_by_admin,
          (${STATUS_SQL}) AS view_status,
          coalesce((SELECT sum(p.amount_paid)::int FROM sf_payments p WHERE p.registration_id = r.id AND p.status = 'paid'), 0) AS paid,
-         coalesce((SELECT array_agg(e.car_slug ORDER BY e.id) FROM sf_entries e WHERE e.registration_id = r.id), '{}') AS cars,
+         coalesce((SELECT array_agg(e.car_slug ORDER BY e.id) FROM sf_entries e WHERE e.registration_id = r.id
+                     AND NOT (e.status = 'held' AND e.payment_id IS NOT NULL)), '{}') AS cars,
          coalesce((SELECT array_agg(e.game_code ORDER BY e.id) FROM sf_entries e WHERE e.registration_id = r.id AND e.game_code IS NOT NULL), '{}') AS codes
     FROM sf_registrations r`
 
@@ -223,7 +225,19 @@ export type BookingDetail = BookingRow & {
   confirmationSentOn: string | null
   cityFilled: number
   entriesPerCity: number
-  payments: { id: string; kind: string; amount: number; status: string; gateway: string; gatewayPaymentId: string | null; paidOn: string | null; createdOn: string }[]
+  payments: {
+    id: string
+    kind: string
+    amount: number
+    status: string
+    gateway: string
+    gatewayPaymentId: string | null
+    paidOn: string | null
+    createdOn: string
+    carIds: string[]
+  }[]
+  /** Drive sessions picked in the members area, one per car. */
+  drives: { carId: string; date: string; start: number; end: number }[]
   moveOptions: { id: string; name: string; entriesLeft: number }[]
   log: { action: string; by: string; on: string; detail: Record<string, unknown> | null }[]
 }
@@ -233,10 +247,10 @@ export async function getBooking(id: string): Promise<BookingDetail | null> {
   const res = await pool.query<ListRow>(`${LIST_SELECT} WHERE r.id = $2`, [full, id])
   const base = res.rows[0]
   if (!base) return null
-  const [extra, payments, log, cfg, perCarCity] = await Promise.all([
+  const [extra, payments, log, cfg, perCarCity, drives] = await Promise.all([
     pool.query(`SELECT * FROM sf_registrations WHERE id = $1`, [id]),
     pool.query(
-      `SELECT id, kind, amount, status, gateway, gateway_payment_id, paid_at, created_at
+      `SELECT id, kind, amount, status, gateway, gateway_payment_id, paid_at, created_at, detail
          FROM sf_payments WHERE registration_id = $1 ORDER BY created_at`,
       [id],
     ),
@@ -247,10 +261,16 @@ export async function getBooking(id: string): Promise<BookingDetail | null> {
     pool.query<{ city_slug: string; car_slug: string; n: number }>(
       `SELECT e.city_slug, e.car_slug, count(*)::int AS n
          FROM sf_entries e JOIN sf_registrations r ON r.id = e.registration_id
-        WHERE e.status IN ('prereg_paid', 'confirmed')
-           OR (e.status = 'held' AND r.status = 'pending' AND r.hold_expires_at > now())
+        WHERE ${SEAT_TAKEN_SQL}
         GROUP BY e.city_slug, e.car_slug`,
     ),
+    pool
+      .query<{ car_slug: string; d: string; slot_start: number; slot_end: number }>(
+        `SELECT car_slug, to_char(event_date, 'YYYY-MM-DD') AS d, slot_start, slot_end
+           FROM sf_drive_bookings WHERE registration_id = $1 ORDER BY event_date, slot_start`,
+        [id],
+      )
+      .catch(() => ({ rows: [] as { car_slug: string; d: string; slot_start: number; slot_end: number }[] })),
   ])
   const x = extra.rows[0]
   const capacity = cfg.entriesPerCar + cfg.bufferPerCar
@@ -291,7 +311,9 @@ export async function getBooking(id: string): Promise<BookingDetail | null> {
       gatewayPaymentId: p.gateway_payment_id,
       paidOn: iso(p.paid_at),
       createdOn: new Date(p.created_at).toISOString(),
+      carIds: Array.isArray(p.detail?.cars) ? (p.detail.cars as string[]) : [],
     })),
+    drives: drives.rows.map((d) => ({ carId: d.car_slug, date: d.d, start: d.slot_start, end: d.slot_end })),
     moveOptions: x.status === "paid" ? moveOptions : [],
     log: log.rows.map((l) => ({ action: l.action, by: l.admin_email, on: new Date(l.created_at).toISOString(), detail: l.detail })),
   }
@@ -328,7 +350,9 @@ export async function markRefunded(admin: Admin, id: string, emailBuyer: boolean
       `UPDATE sf_registrations SET status = 'refunded', refunded_at = now(), refund_amount = $2, updated_at = now() WHERE id = $1`,
       [id, amount],
     )
-    await client.query(`UPDATE sf_entries SET status = 'cancelled' WHERE registration_id = $1`, [id])
+    await client.query(`UPDATE sf_entries SET status = 'cancelled', hold_expires_at = NULL WHERE registration_id = $1`, [id])
+    // The drive sessions they picked are free for other drivers again.
+    await client.query(`DELETE FROM sf_drive_bookings WHERE registration_id = $1`, [id])
     await client.query("COMMIT")
     reg = row
   } catch (err) {
@@ -393,8 +417,7 @@ export async function moveBooking(admin: Admin, id: string, toCity: string): Pro
     )
     const taken = await client.query<{ car_slug: string; n: number }>(
       `SELECT e.car_slug, count(*)::int AS n FROM sf_entries e JOIN sf_registrations r ON r.id = e.registration_id
-        WHERE e.city_slug = $1 AND (e.status IN ('prereg_paid', 'confirmed')
-              OR (e.status = 'held' AND r.status = 'pending' AND r.hold_expires_at > now()))
+        WHERE e.city_slug = $1 AND ${SEAT_TAKEN_SQL}
         GROUP BY e.car_slug`,
       [target.id],
     )
@@ -408,6 +431,8 @@ export async function moveBooking(admin: Admin, id: string, toCity: string): Pro
       [id, target.id, fromCity],
     )
     await client.query(`UPDATE sf_entries SET city_slug = $2 WHERE registration_id = $1`, [id, target.id])
+    // Sessions were picked on the old city's dates, so the driver picks again in the new city.
+    await client.query(`DELETE FROM sf_drive_bookings WHERE registration_id = $1`, [id])
     await client.query("COMMIT")
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {})
@@ -417,7 +442,7 @@ export async function moveBooking(admin: Admin, id: string, toCity: string): Pro
     client.release()
   }
   await logAdmin(admin.email, "move", id, { from: fromCity, to: target.id })
-  return { ok: true, message: `Moved to ${target.name}. The game codes stay the same.` }
+  return { ok: true, message: `Moved to ${target.name}. The game codes stay the same. Any drive sessions picked in the old city were cleared.` }
 }
 
 export async function resendConfirmation(admin: Admin, id: string): Promise<ActionResult> {
@@ -471,8 +496,7 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sf_city:${city.id}`])
     const taken = await client.query<{ car_slug: string; n: number }>(
       `SELECT e.car_slug, count(*)::int AS n FROM sf_entries e JOIN sf_registrations r ON r.id = e.registration_id
-        WHERE e.city_slug = $1 AND (e.status IN ('prereg_paid', 'confirmed')
-              OR (e.status = 'held' AND r.status = 'pending' AND r.hold_expires_at > now()))
+        WHERE e.city_slug = $1 AND ${SEAT_TAKEN_SQL}
         GROUP BY e.car_slug`,
       [city.id],
     )

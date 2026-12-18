@@ -29,7 +29,9 @@ export function fmtDate(iso: string): string {
 
 /** "2027-02-06" -> Sat, 6 Feb 2027 */
 export function fmtEventDate(ymd: string): string {
-  return dayFmt.format(new Date(`${ymd}T00:00:00Z`))
+  const parts = dayFmt.formatToParts(new Date(`${ymd}T00:00:00Z`))
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ""
+  return `${get("weekday")}, ${get("day")} ${get("month")} ${get("year")}`
 }
 
 /** "2026-12-10" -> 10 Dec */

@@ -5,9 +5,10 @@ import { useCallback, useEffect, useState, useTransition } from "react"
 import { getBookingAction, moveAction, refundAction, resendAction } from "@/app/admin/actions"
 import { btn, LABEL } from "@/components/ui/btn"
 import type { BookingDetail, BookingStatus } from "@/lib/speedfest/admin/bookings"
-import { fmtDate, fmtDateTime } from "@/lib/speedfest/admin/format"
-import { CARS, CITIES, inr } from "@/lib/speedfest/catalog"
-import { Modal } from "./modal"
+import { fmtDate, fmtDateTime, fmtEventDate } from "@/lib/speedfest/admin/format"
+import { CARS, CITIES, carNames, inr } from "@/lib/speedfest/catalog"
+import { formatTime } from "@/lib/speedfest/schedule"
+import { Modal } from "@/components/ui/modal"
 import { CHECKBOX, Notice, Pill, SELECT, StatusBadge } from "./ui"
 
 type Msg = { tone: "ok" | "error"; text: string } | null
@@ -77,6 +78,10 @@ export function BookingDialog({
 
   const paidPre = b?.payments.find((p) => p.kind === "prereg" && p.status === "paid")
   const paidBalance = b?.payments.find((p) => p.kind === "balance" && p.status === "paid")
+  const paidAddons = b?.payments.filter((p) => p.kind === "addon" && p.status === "paid") ?? []
+  // The first payment row shows the sign-up payment; cars added later have their own rows.
+  const preAmount = paidPre?.amount ?? b?.preRegAmount ?? 0
+  const preCars = b && b.preRegPerCar > 0 ? Math.round(preAmount / b.preRegPerCar) : (b?.carCount ?? 0)
   const entriesLeft = b ? Math.max(0, b.entriesPerCity - b.cityFilled) : 0
   const isPaid = b && (b.status === "prereg" || b.status === "balance_due" || b.status === "confirmed")
   const discountPct = b && b.pricePerCar ? Math.round((b.discountPerCar / b.pricePerCar) * 100) : 0
@@ -136,11 +141,11 @@ export function BookingDialog({
               <PayRow
                 title="Pre-registration"
                 badge={b.status === "unpaid" ? <Pill tone="outline">Not paid</Pill> : <Pill>Paid</Pill>}
-                amount={b.preRegAmount}
+                amount={preAmount}
                 note={
                   b.status === "unpaid"
                     ? "The buyer started but did not finish paying. No entries are held."
-                    : `${b.carCount} car${b.carCount === 1 ? "" : "s"} × ${inr(b.preRegPerCar)}.${b.preRegPaidOn ? ` Paid on ${fmtDate(b.preRegPaidOn)}.` : ""}${paidPre?.gatewayPaymentId ? ` Ref ${paidPre.gatewayPaymentId}${paidPre.gateway === "manual" ? " (added by hand)" : ""}.` : ""}`
+                    : `${preCars} car${preCars === 1 ? "" : "s"} × ${inr(b.preRegPerCar)}.${b.preRegPaidOn ? ` Paid on ${fmtDate(b.preRegPaidOn)}.` : ""}${paidPre?.gatewayPaymentId ? ` Ref ${paidPre.gatewayPaymentId}${paidPre.gateway === "manual" ? " (added by hand)" : ""}.` : ""}`
                 }
               />
               <PayRow
@@ -163,6 +168,15 @@ export function BookingDialog({
                       : `Due when ${b.cityName} fills its ${b.entriesPerCity} entries. ${entriesLeft} to go.`
                 }
               />
+              {paidAddons.map((p) => (
+                <PayRow
+                  key={p.id}
+                  title="Cars added"
+                  badge={<Pill>Paid</Pill>}
+                  amount={p.amount}
+                  note={`${p.carIds.length ? `${carNames(p.carIds)}, added in the members area.` : "Added in the members area."}${p.paidOn ? ` Paid on ${fmtDate(p.paidOn)}.` : ""}${p.gatewayPaymentId ? ` Ref ${p.gatewayPaymentId}.` : ""}`}
+                />
+              ))}
               {b.refundedOn ? (
                 <PayRow
                   title="Refund"
@@ -173,6 +187,30 @@ export function BookingDialog({
               ) : null}
             </div>
           </div>
+
+          {isPaid ? (
+            <div className="flex flex-col gap-2">
+              <h3 className="text-lg font-semibold">Drive sessions</h3>
+              {b.drives.length ? (
+                <ul className="divide-y rounded-lg border">
+                  {b.drives.map((d) => (
+                    <li key={d.carId} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 p-3">
+                      <span className="font-medium">{CARS.find((c) => c.id === d.carId)?.name ?? d.carId}</span>
+                      <span className="text-sm text-muted-foreground">
+                        {fmtEventDate(d.date)}, {formatTime(d.start)} to {formatTime(d.end)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {b.balancePaidOn
+                    ? "No session picked yet. The driver picks one in the members area."
+                    : "The driver picks a session in the members area once the second payment is done."}
+                </p>
+              )}
+            </div>
+          ) : null}
 
           {isPaid ? (
             <div className="flex flex-col gap-4 border-t pt-5">

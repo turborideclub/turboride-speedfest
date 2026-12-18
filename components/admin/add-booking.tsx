@@ -6,7 +6,7 @@ import { addBookingAction } from "@/app/admin/actions"
 import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import { inr } from "@/lib/speedfest/catalog"
 import type { Quote } from "@/lib/speedfest/pricing"
-import { Modal } from "./modal"
+import { Modal } from "@/components/ui/modal"
 import { CHECKBOX, Notice, SELECT } from "./ui"
 
 type Opt = { id: string; name: string }
