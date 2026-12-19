@@ -8,17 +8,19 @@ import { requireAdmin } from "@/lib/speedfest/admin/auth"
 import { getCitySchedules, getGatewayStatus, getWorkingDay } from "@/lib/speedfest/admin/settings"
 import { CARS, CITIES } from "@/lib/speedfest/catalog"
 import { getCityStates, getConfig } from "@/lib/speedfest/config"
+import { bulkAudienceCounts } from "@/lib/speedfest/emails/automations"
 
 export const metadata: Metadata = { title: "Settings" }
 
 export default async function SettingsPage() {
   const admin = await requireAdmin("/admin/settings")
-  const [cfg, states, schedules, workingDay, gateway] = await Promise.all([
+  const [cfg, states, schedules, workingDay, gateway, members] = await Promise.all([
     getConfig(),
     getCityStates(),
     getCitySchedules(),
     getWorkingDay(),
     getGatewayStatus(),
+    bulkAudienceCounts(),
   ])
   const cities = [...CITIES].sort((a, b) => a.name.localeCompare(b.name)).map((c) => ({ id: c.id, name: c.name }))
   const cars = CARS.map((c) => ({ id: c.id, name: c.name }))
@@ -50,6 +52,7 @@ export default async function SettingsPage() {
             schedules={schedules}
             workingDay={workingDay}
             paidSeatsPerCar={cfg.paidSeatsPerCar}
+            drivers={members.all}
           />
           <WorkingDayCard initial={workingDay} carCount={CARS.length} />
           <Card

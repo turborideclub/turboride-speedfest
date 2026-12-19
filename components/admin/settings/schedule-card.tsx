@@ -2,10 +2,10 @@
 
 import { X } from "lucide-react"
 import { useState, useTransition } from "react"
-import { saveScheduleAction } from "@/app/admin/actions"
+import { announceCityAction, saveScheduleAction } from "@/app/admin/actions"
 import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import type { CitySchedule } from "@/lib/speedfest/admin/settings"
-import { fmtEventDate } from "@/lib/speedfest/admin/format"
+import { fmtDate, fmtEventDate } from "@/lib/speedfest/admin/format"
 import { sessionsFor, type WorkingDay } from "@/lib/speedfest/schedule"
 import { Card, Notice, SELECT, Switch } from "../ui"
 
@@ -16,20 +16,31 @@ export function ScheduleCard({
   schedules,
   workingDay,
   paidSeatsPerCar,
+  drivers,
 }: {
   cities: Opt[]
   schedules: Record<string, CitySchedule>
   workingDay: WorkingDay
   paidSeatsPerCar: number
+  /** Drivers with a paid booking, per city. */
+  drivers: Record<string, number>
 }) {
   const [all, setAll] = useState(schedules)
+  const [saved, setSaved] = useState(schedules)
+  const [confirming, setConfirming] = useState(false)
   const [cityId, setCityId] = useState(cities[0]?.id ?? "")
   const [newDate, setNewDate] = useState("")
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const [pending, start] = useTransition()
 
   const city = cities.find((c) => c.id === cityId)
-  const s = all[cityId] ?? { id: cityId, dates: [], locationUrl: "", showLocation: false }
+  const empty: CitySchedule = { id: cityId, dates: [], locationUrl: "", showLocation: false, venue: "", announcedAt: null, filledAt: null }
+  const s = all[cityId] ?? empty
+  const last = saved[cityId] ?? empty
+  const dirty =
+    s.dates.join() !== last.dates.join() || s.locationUrl !== last.locationUrl || s.showLocation !== last.showLocation || s.venue !== last.venue
+  const canAnnounce = last.dates.length > 0 && last.venue.trim().length > 0
+  const n = drivers[cityId] ?? 0
   const update = (patch: Partial<CitySchedule>) => setAll({ ...all, [cityId]: { ...s, ...patch } })
 
   const perDay = sessionsFor(workingDay).length
@@ -40,10 +51,26 @@ export function ScheduleCard({
   const save = () =>
     start(async () => {
       setMsg(null)
-      const r = await saveScheduleAction({ city: cityId, dates: s.dates, locationUrl: s.locationUrl, showLocation: s.showLocation }).catch(() => ({
-        ok: false as const,
-        error: "Something went wrong. Please try again.",
-      }))
+      const r = await saveScheduleAction({ city: cityId, dates: s.dates, locationUrl: s.locationUrl, showLocation: s.showLocation, venue: s.venue }).catch(
+        () => ({
+          ok: false as const,
+          error: "Something went wrong. Please try again.",
+        }),
+      )
+      if (r.ok) setSaved({ ...saved, [cityId]: { ...s, venue: s.venue.trim().replace(/\s+/g, " ") } })
+      setMsg(r.ok ? { tone: "ok", text: r.message } : { tone: "error", text: r.error })
+    })
+
+  const announce = () =>
+    start(async () => {
+      setMsg(null)
+      const r = await announceCityAction(cityId).catch(() => ({ ok: false as const, error: "Something went wrong. Please try again." }))
+      setConfirming(false)
+      if (r.ok) {
+        const now = new Date().toISOString()
+        setAll({ ...all, [cityId]: { ...s, announcedAt: now } })
+        setSaved({ ...saved, [cityId]: { ...last, announcedAt: now } })
+      }
       setMsg(r.ok ? { tone: "ok", text: r.message } : { tone: "error", text: r.error })
     })
 
@@ -62,6 +89,7 @@ export function ScheduleCard({
           onChange={(e) => {
             setCityId(e.target.value)
             setMsg(null)
+            setConfirming(false)
           }}
           className={SELECT}
         >
@@ -123,6 +151,21 @@ export function ScheduleCard({
       </div>
 
       <div className="flex flex-col gap-2 border-t pt-5">
+        <label htmlFor="sc-venue" className={LABEL}>
+          Venue in {city?.name}
+        </label>
+        <input
+          id="sc-venue"
+          maxLength={160}
+          placeholder="Name and area of the venue"
+          value={s.venue}
+          onChange={(e) => update({ venue: e.target.value })}
+          className={INPUT}
+        />
+        <p className="text-sm text-muted-foreground">Goes into the &quot;Venue and date announced&quot; and event reminder emails.</p>
+      </div>
+
+      <div className="flex flex-col gap-2 border-t pt-5">
         <label htmlFor="sc-url" className={LABEL}>
           Drive location in {city?.name}: Google Maps link
         </label>
@@ -149,6 +192,49 @@ export function ScheduleCard({
       <button type="button" disabled={pending} onClick={save} className={btn("primary", "h-11 self-start px-5")}>
         {pending ? "Saving…" : `Save ${city?.name ?? ""}`}
       </button>
+
+      <div className="flex flex-col gap-3 border-t pt-5">
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">Announce the venue and date</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            Emails the {n} driver{n === 1 ? "" : "s"} in {city?.name} the saved dates and venue. Each driver gets the same details once; if you change
+            them, announce again to send the update.
+            {last.announcedAt ? ` Last announced on ${fmtDate(last.announcedAt)}.` : " Not announced yet."}
+          </p>
+        </div>
+        {confirming ? (
+          <div className="flex flex-col gap-3 rounded-lg border bg-band-primary p-4">
+            <p className="font-medium">
+              Email {n} driver{n === 1 ? "" : "s"} in {city?.name} now? Dates: {last.dates.map(fmtEventDate).join(", ")}. Venue: {last.venue}.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={pending} onClick={announce} className={btn("primary", "h-11 px-5")}>
+                {pending ? "Sending…" : `Yes, email ${n} driver${n === 1 ? "" : "s"}`}
+              </button>
+              <button type="button" disabled={pending} onClick={() => setConfirming(false)} className={btn("outline", "h-11 px-5")}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={pending || dirty || !canAnnounce}
+            onClick={() => {
+              setMsg(null)
+              setConfirming(true)
+            }}
+            className={btn("outline", "h-11 self-start px-5")}
+          >
+            Announce to drivers
+          </button>
+        )}
+        {dirty ? (
+          <p className="text-sm text-muted-foreground">Save {city?.name} first, then announce.</p>
+        ) : !canAnnounce ? (
+          <p className="text-sm text-muted-foreground">Add at least one date and the venue, and save, to announce.</p>
+        ) : null}
+      </div>
     </Card>
   )
 }

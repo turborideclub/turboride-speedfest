@@ -4,13 +4,15 @@ import { after } from "next/server"
 import { SiteFooter } from "@/components/landing/site-footer"
 import { AddCars } from "@/components/members/add-cars"
 import { DriveSchedule } from "@/components/members/drive-schedule"
+import { FranchiseSection } from "@/components/members/franchise"
 import { LoginForm } from "@/components/members/login-form"
 import { MemberHeader } from "@/components/members/member-header"
 import { PayBalance } from "@/components/members/pay-balance"
 import { VoucherCode } from "@/components/members/voucher-codes"
 import { btn } from "@/components/ui/btn"
-import { CARS, CONTACT, DRIVE, KM_PER_CAR, carNames, carsLabel, inr, inrK } from "@/lib/speedfest/catalog"
+import { CARS, CITIES, CONTACT, DRIVE, KM_PER_CAR, carNames, carsLabel, inr, inrK } from "@/lib/speedfest/catalog"
 import { getConfig } from "@/lib/speedfest/config"
+import { getMemberApplication } from "@/lib/speedfest/franchise"
 import { getMemberEmail } from "@/lib/speedfest/members/auth"
 import { getMemberView, type MemberView } from "@/lib/speedfest/members/booking"
 import { reconcileInBackground } from "@/lib/speedfest/registrations"
@@ -73,7 +75,7 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
     )
   }
 
-  const view = await getMemberView(email, str("b") || null)
+  const [view, franchiseApp] = await Promise.all([getMemberView(email, str("b") || null), getMemberApplication(email)])
   const b = view.booking
   const profile = b ? { regId: b.id, name: b.buyerName, email: b.buyerEmail, phone: b.buyerPhone, cityName: b.cityName } : null
 
@@ -264,6 +266,13 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
             </div>
           </section>
         ) : null}
+
+        <FranchiseSection
+          application={franchiseApp}
+          defaults={{ name: b.buyerName, email: b.buyerEmail, phone: b.buyerPhone, city: b.cityId }}
+          cities={CITIES.map((c) => ({ id: c.id, name: c.name }))}
+          payState={str("pay") === "franchise" ? str("state") : ""}
+        />
       </main>
       <SiteFooter />
     </>
@@ -271,7 +280,8 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
 }
 
 function PaymentNotice({ kind, state }: { kind: string; state: string }) {
-  if (!state) return null
+  // The franchise section shows its own payment result.
+  if (!state || kind === "franchise") return null
   const what = kind === "addon" ? "Your cars are added" : kind === "balance" ? "Second payment received" : "Payment received"
   if (state === "paid") {
     return (

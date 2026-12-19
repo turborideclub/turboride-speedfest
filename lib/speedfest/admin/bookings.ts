@@ -3,6 +3,8 @@ import { pool } from "@/lib/db"
 import { CARS, CITIES, carNames, getCity, inr } from "../catalog"
 import { getConfig, quote } from "../config"
 import { sendEmail } from "../email"
+import { checkCityFull, loadRegInfo, regVars } from "../emails/automations"
+import { sendTemplate } from "../emails/send"
 import {
   cleanPhone,
   issueGameCodes,
@@ -364,20 +366,12 @@ export async function markRefunded(admin: Admin, id: string, emailBuyer: boolean
   }
   await logAdmin(admin.email, "refund", id, { amount, emailBuyer })
   if (emailBuyer && reg) {
-    const city = getCity(reg.city_slug)?.name ?? reg.city_slug
-    await sendEmail({
-      to: reg.buyer_email,
-      subject: `Your Speedfest refund of ${inr(amount)} has been processed`,
-      body: [
-        `Hi ${reg.buyer_name.split(" ")[0]},`,
-        "",
-        `We have refunded ${inr(amount)} for your Speedfest booking in ${city} (${id}). It goes back to the payment method you used, usually within 5 to 7 working days.`,
-        "",
-        "Questions? Reply to this email or WhatsApp us on +91 8951806104.",
-        "",
-        "Team Turboride",
-      ].join("\n"),
-    }).catch((err) => console.error("[speedfest] refund email failed:", err))
+    const info = await loadRegInfo(id)
+    if (info) {
+      await sendTemplate("refund", info.buyerEmail, { ...regVars(info), refund_amount: inr(amount) }, { force: true }).catch((err) =>
+        console.error("[speedfest] refund email failed:", err),
+      )
+    }
   }
   return { ok: true, message: `Marked as refunded (${inr(amount)}). The entries are free again.` }
 }
@@ -442,6 +436,7 @@ export async function moveBooking(admin: Admin, id: string, toCity: string): Pro
     client.release()
   }
   await logAdmin(admin.email, "move", id, { from: fromCity, to: target.id })
+  await checkCityFull(target.id).catch((err) => console.error("[speedfest] city-full check failed:", err))
   return { ok: true, message: `Moved to ${target.name}. The game codes stay the same. Any drive sessions picked in the old city were cleared.` }
 }
 
@@ -557,5 +552,6 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
   }
   await logAdmin(admin.email, "manual_booking", regId, { reference, payment, cars: carIds, city: city.id })
   await sendConfirmationEmails(regId).catch((err) => console.error("[speedfest] manual booking emails failed:", err))
+  await checkCityFull(city.id).catch((err) => console.error("[speedfest] city-full check failed:", err))
   return { ok: true, id: regId, message: `Booking ${regId} added. The confirmation email is on its way.` }
 }

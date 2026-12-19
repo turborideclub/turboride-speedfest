@@ -1,6 +1,6 @@
 "use client"
 
-import { ClipboardList, ExternalLink, LayoutGrid, LogOut, MessageSquare, Settings } from "lucide-react"
+import { ClipboardList, ExternalLink, LayoutGrid, LogOut, Mail, MessageSquare, Settings, Store } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { logoutAction } from "@/app/admin/actions"
@@ -9,6 +9,8 @@ import { cn } from "@/lib/utils"
 const NAV = [
   { href: "/admin", label: "Dashboard", icon: LayoutGrid },
   { href: "/admin/bookings", label: "Bookings", icon: ClipboardList },
+  { href: "/admin/franchise", label: "Franchise", icon: Store },
+  { href: "/admin/emails", label: "Email automation", icon: Mail },
   { href: "/admin/messages", label: "Messages", icon: MessageSquare },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ]

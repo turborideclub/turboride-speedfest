@@ -9,6 +9,7 @@ import {
   startBalancePayment,
   updateMemberProfile,
 } from "@/lib/speedfest/members/booking"
+import { startFranchiseApplication, type FranchiseInput, type StartFranchiseResult } from "@/lib/speedfest/franchise"
 import { getOrigin } from "@/lib/speedfest/origin"
 
 export type LoginState = { step: "email" | "code"; email: string; error: string | null; notice: string | null }
@@ -67,4 +68,32 @@ export async function updateProfileAction(regId: string, name: string, phone: st
   const r = await updateMemberProfile(email, String(regId), { name: String(name), phone: String(phone) })
   if (r.ok) refresh()
   return r
+}
+
+export async function applyFranchiseAction(input: FranchiseInput): Promise<StartFranchiseResult> {
+  const email = await getMemberEmail()
+  if (!email) return { ok: false, error: "Your session has ended. Log in again." }
+  const s = (v: unknown) => String(v ?? "")
+  try {
+    return await startFranchiseApplication(
+      email,
+      {
+        name: s(input?.name),
+        email: s(input?.email),
+        phone: s(input?.phone),
+        city: s(input?.city),
+        area: s(input?.area),
+        background: s(input?.background),
+        funding: s(input?.funding),
+        timeline: s(input?.timeline),
+        site: s(input?.site),
+        siteTenure: s(input?.siteTenure),
+        willHelp: input?.willHelp === true,
+      },
+      await getOrigin(),
+    )
+  } catch (err) {
+    console.error("[speedfest] franchise apply failed:", err)
+    return { ok: false, error: "Something went wrong. Please try again." }
+  }
 }

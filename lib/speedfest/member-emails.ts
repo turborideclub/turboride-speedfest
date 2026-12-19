@@ -4,9 +4,11 @@ import { getAlertAdmin } from "./admin/auth"
 import { CARS, CONTACT, carNames, getCar, getCity, inr } from "./catalog"
 import { getConfig } from "./config"
 import { getAdminEmail, sendEmail } from "./email"
+import { loadRegInfo, regVars } from "./emails/automations"
+import { sendTemplate } from "./emails/send"
+import { MEMBERS_URL, SITE_URL } from "./urls"
 
-export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://speedfest.turboridesupercars.com"
-export const MEMBERS_URL = `${SITE_URL}/members`
+export { MEMBERS_URL, SITE_URL }
 
 const SIGN_OFF = [`Questions? Reply to this email or WhatsApp us on ${CONTACT.phoneLabel}.`, "", "Team Turboride"]
 
@@ -46,24 +48,12 @@ async function alertAdmin(subject: string, lines: string[]) {
 export async function sendBalanceEmails(regId: string, amountPaid: number): Promise<void> {
   const d = await loadReg(regId)
   if (!d) return
-  const { reg, entries, cityName, firstName } = d
+  const { reg, entries, cityName } = d
   const cars = carNames(entries.map((e) => e.car_slug))
-  await sendEmail({
-    to: reg.buyer_email,
-    subject: `Second payment received: your Speedfest seats in ${cityName} are confirmed (${reg.id})`,
-    body: [
-      `Hi ${firstName},`,
-      "",
-      `We received your second payment of ${inr(amountPaid)}. You have paid ${inr(reg.total_amount)} in full, and your seats in ${cityName} are confirmed for the ${cars}.`,
-      "",
-      `Next: pick your date and session for each car in the members area. If the dates for ${cityName} are not announced yet, we will email you as soon as they are.`,
-      MEMBERS_URL,
-      "",
-      "Nothing to pay on event day.",
-      "",
-      ...SIGN_OFF,
-    ].join("\n"),
-  })
+  const info = await loadRegInfo(regId)
+  if (info) {
+    await sendTemplate("second-received", reg.buyer_email, { ...regVars(info), balance_amount: inr(amountPaid), total_amount: inr(reg.total_amount) })
+  }
   await alertAdmin(`Second payment: ${cityName}, ${entries.length} car${entries.length === 1 ? "" : "s"} (${reg.id})`, [
     `Reference: ${reg.id}`,
     `Buyer: ${reg.buyer_name}, ${reg.buyer_email}, +91 ${reg.buyer_phone}`,
@@ -78,30 +68,42 @@ export async function sendAddedCarsEmails(regId: string, addedIds: string[], amo
   if (!d) return
   const { reg, entries, cityName, firstName } = d
   const added = entries.filter((e) => addedIds.includes(e.car_slug))
-  const cfg = await getConfig()
-  await sendEmail({
-    to: reg.buyer_email,
-    subject: `${added.length === 1 ? "Car" : "Cars"} added to your Speedfest booking (${reg.id})`,
-    body: [
-      `Hi ${firstName},`,
-      "",
-      `We received ${inr(amountPaid)} and added the ${carNames(added.map((e) => e.car_slug))} to your booking in ${cityName}.`,
-      "",
-      `Your cars now: ${carNames(entries.map((e) => e.car_slug))}.`,
-      `Total price: ${inr(reg.total_amount)} including GST.`,
-      reg.balance_paid_at
-        ? "You have paid in full. Pick a session for each new car in the members area."
-        : `Second payment: ${inr(reg.balance_amount)}, due when ${cityName} fills its ${cfg.entriesPerCar * CARS.length} entries.`,
-      "",
-      `Your new COINRUSH game code${added.length === 1 ? "" : "s"}:`,
-      ...added.map((e) => `${getCar(e.car_slug)?.name ?? e.car_slug}: ${e.game_code ?? "(issued shortly)"}`),
-      `Play at ${CONTACT.gameUrl}.`,
-      "",
-      `Members area: ${MEMBERS_URL}`,
-      "",
-      ...SIGN_OFF,
-    ].join("\n"),
-  })
+  const info = await loadRegInfo(regId)
+  if (info && !reg.balance_paid_at) {
+    await sendTemplate("cars-added", reg.buyer_email, {
+      ...regVars(info),
+      added_cars: carNames(added.map((e) => e.car_slug)),
+      all_cars: carNames(entries.map((e) => e.car_slug)),
+      added_paid_amount: inr(amountPaid),
+      new_balance_amount: inr(reg.balance_amount),
+    })
+  } else {
+    // Paid in full already: the new cars are paid in full too, so the default copy (second payment due) does not fit.
+    const cfg = await getConfig()
+    await sendEmail({
+      to: reg.buyer_email,
+      subject: `${added.length === 1 ? "Car" : "Cars"} added to your Speedfest booking (${reg.id})`,
+      body: [
+        `Hi ${firstName},`,
+        "",
+        `We received ${inr(amountPaid)} and added the ${carNames(added.map((e) => e.car_slug))} to your booking in ${cityName}.`,
+        "",
+        `Your cars now: ${carNames(entries.map((e) => e.car_slug))}.`,
+        `Total price: ${inr(reg.total_amount)} including GST.`,
+        reg.balance_paid_at
+          ? "You have paid in full. Pick a session for each new car in the members area."
+          : `Second payment: ${inr(reg.balance_amount)}, due when ${cityName} fills its ${cfg.entriesPerCar * CARS.length} entries.`,
+        "",
+        `Your new COINRUSH game code${added.length === 1 ? "" : "s"}:`,
+        ...added.map((e) => `${getCar(e.car_slug)?.name ?? e.car_slug}: ${e.game_code ?? "(issued shortly)"}`),
+        `Play at ${CONTACT.gameUrl}.`,
+        "",
+        `Members area: ${MEMBERS_URL}`,
+        "",
+        ...SIGN_OFF,
+      ].join("\n"),
+    })
+  }
   await alertAdmin(`Cars added: ${cityName}, ${added.length} car${added.length === 1 ? "" : "s"} (${reg.id})`, [
     `Reference: ${reg.id}`,
     `Buyer: ${reg.buyer_name}, ${reg.buyer_email}, +91 ${reg.buyer_phone}`,
@@ -138,21 +140,14 @@ export async function sendDriveBookedEmail(input: {
   })
 }
 
-export async function sendLoginCodeEmail(to: string, code: string, minutes: number): Promise<boolean> {
-  const r = await sendEmail({
-    to,
-    subject: `${code} is your Speedfest login code`,
-    body: [
-      `Your login code for the Speedfest members area is ${code}.`,
-      "",
-      `It works for ${minutes} minutes. Do not share it with anyone.`,
-      "",
-      "If you did not ask for this code, you can ignore this email.",
-      "",
-      "Team Turboride",
-    ].join("\n"),
-  })
-  return r.ok
+export async function sendLoginCodeEmail(to: string, code: string, _minutes: number): Promise<boolean> {
+  const r = await pool.query<{ buyer_name: string }>(
+    `SELECT buyer_name FROM sf_registrations WHERE lower(buyer_email) = $1 AND status IN ('paid', 'refunded') ORDER BY paid_at DESC NULLS LAST LIMIT 1`,
+    [to.toLowerCase()],
+  )
+  const first = (r.rows[0]?.buyer_name ?? "").split(" ")[0] || "there"
+  const sent = await sendTemplate("login-code", to, { first_name: first, login_code: code })
+  return sent.ok
 }
 
 /** Someone asked for a code with an email that has no booking: tell them, without saying so on the site. */

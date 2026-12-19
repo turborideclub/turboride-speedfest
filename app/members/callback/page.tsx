@@ -4,7 +4,7 @@ import { settlePayment } from "@/lib/speedfest/registrations"
 export const dynamic = "force-dynamic"
 
 /**
- * Razorpay sends the member back here after a second payment or adding cars. We confirm the
+ * Razorpay sends the member back here after a second payment, adding cars or the franchise EOI fee. We confirm the
  * payment server-to-server, then show the booking with the result.
  */
 export default async function MembersCallback({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -21,5 +21,5 @@ export default async function MembersCallback({ searchParams }: { searchParams: 
   if (r.registration) q.set("b", r.registration.id)
   if (r.kind) q.set("pay", r.kind)
   if (r.state !== "unknown") q.set("state", r.state)
-  redirect(`/members${q.size ? `?${q}` : ""}#booking`)
+  redirect(`/members${q.size ? `?${q}` : ""}#${r.kind === "franchise" ? "franchise" : "booking"}`)
 }

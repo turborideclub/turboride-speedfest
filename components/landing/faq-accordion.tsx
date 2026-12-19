@@ -5,18 +5,20 @@ import { useId, useState } from "react"
 
 export type FaqItem = { id: string; question: string; answer: string }
 
-export function FaqAccordion({ items }: { items: FaqItem[] }) {
+/** `bare` drops the card frame, for use inside another card (questions are then h4). */
+export function FaqAccordion({ items, bare }: { items: FaqItem[]; bare?: boolean }) {
+  const Heading = bare ? "h4" : "h3"
   const [open, setOpen] = useState<string | null>(null)
   const base = useId()
   return (
-    <div className="flex w-full flex-col rounded-xl border bg-card px-5 sm:px-6">
+    <div className={bare ? "flex w-full flex-col" : "flex w-full flex-col rounded-xl border bg-card px-5 sm:px-6"}>
       {items.map((item) => {
         const expanded = open === item.id
         const btnId = `${base}-${item.id}-q`
         const panelId = `${base}-${item.id}-a`
         return (
           <div key={item.id} className="not-last:border-b">
-            <h3 className="flex">
+            <Heading className="flex">
               <button
                 type="button"
                 id={btnId}
@@ -32,7 +34,7 @@ export function FaqAccordion({ items }: { items: FaqItem[] }) {
                   <ChevronDown className="pointer-events-none mt-1.5 ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
               </button>
-            </h3>
+            </Heading>
             <div id={panelId} role="region" aria-labelledby={btnId} hidden={!expanded} className="overflow-hidden">
               <p className="pb-4 text-base leading-relaxed text-pretty text-muted-foreground">{item.answer}</p>
             </div>

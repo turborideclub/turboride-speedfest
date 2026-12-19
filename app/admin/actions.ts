@@ -7,6 +7,7 @@ import {
   MIN_PASSWORD,
   createResetToken,
   getAdmin,
+  logAdmin,
   login,
   logout,
   resetPassword,
@@ -31,6 +32,16 @@ import {
   type SaveResult,
 } from "@/lib/speedfest/admin/settings"
 import { sendEmail } from "@/lib/speedfest/email"
+import { announceCity } from "@/lib/speedfest/emails/automations"
+import {
+  restoreTemplate,
+  saveTemplate,
+  sendBulk,
+  sendBulkTest,
+  sendTemplateTest,
+  type BulkInput,
+} from "@/lib/speedfest/emails/admin"
+import { decideFranchise } from "@/lib/speedfest/franchise"
 import { getOrigin } from "@/lib/speedfest/origin"
 import type { WorkingDay } from "@/lib/speedfest/schedule"
 
@@ -159,7 +170,7 @@ export async function saveGlobalAction(input: GlobalControlsInput) {
   return guarded((admin) => saveGlobalControls(admin, input))
 }
 
-export async function saveScheduleAction(input: { city: string; dates: string[]; locationUrl: string; showLocation: boolean }) {
+export async function saveScheduleAction(input: { city: string; dates: string[]; locationUrl: string; showLocation: boolean; venue: string }) {
   return guarded((admin) => saveCitySchedule(admin, input))
 }
 
@@ -185,5 +196,61 @@ export async function markMessageAction(id: number, read: boolean) {
   return guarded(async () => {
     await pool.query(`UPDATE sf_contact_messages SET read_at = ${read ? "now()" : "NULL"} WHERE id = $1`, [Number(id)])
     return { ok: true as const, message: read ? "Marked as read." : "Marked as unread." }
+  })
+}
+
+// ---- Franchise ----
+
+export async function decideFranchiseAction(id: string, decision: "approved" | "rejected") {
+  return guarded((admin) => decideFranchise(admin, String(id), decision === "approved" ? "approved" : "rejected"))
+}
+
+// ---- Email automation ----
+
+export async function saveTemplateAction(id: string, input: { enabled: boolean; subject: string; body: string; delayDays: number | null }) {
+  return guarded((admin) =>
+    saveTemplate(admin, String(id), {
+      enabled: input?.enabled === true,
+      subject: String(input?.subject ?? ""),
+      body: String(input?.body ?? ""),
+      delayDays: input?.delayDays == null ? null : Number(input.delayDays),
+    }),
+  )
+}
+
+export async function restoreTemplateAction(id: string) {
+  return guarded((admin) => restoreTemplate(admin, String(id)))
+}
+
+export async function testTemplateAction(id: string, subject: string, body: string) {
+  const admin = await getAdmin()
+  if (!admin) return { ok: false as const, error: "Your session has ended. Log in again." }
+  return sendTemplateTest(admin, String(id), String(subject ?? ""), String(body ?? ""))
+}
+
+function cleanBulkInput(input: BulkInput): BulkInput {
+  return {
+    subject: String(input?.subject ?? ""),
+    body: String(input?.body ?? ""),
+    audience: String(input?.audience ?? ""),
+    cities: Array.isArray(input?.cities) ? input.cities.map(String) : [],
+  }
+}
+
+export async function sendBulkAction(input: BulkInput) {
+  return guarded((admin) => sendBulk(admin, cleanBulkInput(input)))
+}
+
+export async function testBulkAction(input: BulkInput) {
+  const admin = await getAdmin()
+  if (!admin) return { ok: false as const, error: "Your session has ended. Log in again." }
+  return sendBulkTest(admin, cleanBulkInput(input))
+}
+
+export async function announceCityAction(city: string) {
+  return guarded(async (admin) => {
+    const r = await announceCity(String(city))
+    if (r.ok) await logAdmin(admin.email, "announce_city", null, { city: String(city) })
+    return r
   })
 }

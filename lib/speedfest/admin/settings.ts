@@ -7,21 +7,45 @@ import { getSharedSettings } from "../site-settings"
 import { MIN_PASSWORD, hashPassword, logAdmin, type Admin } from "./auth"
 
 export type CityControl = { id: string; preregOpen: boolean; secondOpen: boolean; pausedCars: string[] }
-export type CitySchedule = { id: string; dates: string[]; locationUrl: string; showLocation: boolean }
+export type CitySchedule = {
+  id: string
+  dates: string[]
+  locationUrl: string
+  showLocation: boolean
+  venue: string
+  announcedAt: string | null
+  filledAt: string | null
+}
 
 export async function getCitySchedules(): Promise<Record<string, CitySchedule>> {
   const out: Record<string, CitySchedule> = Object.fromEntries(
-    CITIES.map((c) => [c.id, { id: c.id, dates: [] as string[], locationUrl: "", showLocation: false }]),
+    CITIES.map((c) => [c.id, { id: c.id, dates: [] as string[], locationUrl: "", showLocation: false, venue: "", announcedAt: null, filledAt: null }]),
   )
   try {
-    const res = await pool.query<{ slug: string; dates: string[]; location_url: string | null; show_location: boolean }>(
+    const res = await pool.query<{
+      slug: string
+      dates: string[]
+      location_url: string | null
+      show_location: boolean
+      venue: string | null
+      announced_at: Date | null
+      filled_at: Date | null
+    }>(
       `SELECT slug, coalesce(array(SELECT to_char(d, 'YYYY-MM-DD') FROM unnest(event_dates) d ORDER BY d), '{}') AS dates,
-              location_url, show_location
+              location_url, show_location, venue, announced_at, filled_at
          FROM sf_cities`,
     )
     for (const r of res.rows) {
       if (!out[r.slug]) continue
-      out[r.slug] = { id: r.slug, dates: r.dates ?? [], locationUrl: r.location_url ?? "", showLocation: r.show_location }
+      out[r.slug] = {
+        id: r.slug,
+        dates: r.dates ?? [],
+        locationUrl: r.location_url ?? "",
+        showLocation: r.show_location,
+        venue: r.venue ?? "",
+        announcedAt: r.announced_at ? new Date(r.announced_at).toISOString() : null,
+        filledAt: r.filled_at ? new Date(r.filled_at).toISOString() : null,
+      }
     }
   } catch (err) {
     console.error("[speedfest] getCitySchedules failed:", (err as Error).message)
@@ -160,7 +184,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export async function saveCitySchedule(
   admin: Admin,
-  input: { city: string; dates: string[]; locationUrl: string; showLocation: boolean },
+  input: { city: string; dates: string[]; locationUrl: string; showLocation: boolean; venue: string },
 ): Promise<SaveResult> {
   const city = getCity(input.city)
   if (!city) return { ok: false, error: "Choose a city." }
@@ -170,18 +194,20 @@ export async function saveCitySchedule(
   if (url && !/^https:\/\/[^\s]+$/i.test(url)) return { ok: false, error: "Paste the full Google Maps link, starting with https://." }
   if (url.length > 500) return { ok: false, error: "That link is too long." }
   if (input.showLocation && !url) return { ok: false, error: "Add the Google Maps link before showing the location." }
+  const venue = String(input.venue ?? "").trim().replace(/\s+/g, " ")
+  if (venue.length > 160) return { ok: false, error: "Keep the venue under 160 characters." }
   try {
     await pool.query(
-      `INSERT INTO sf_cities (slug, event_dates, location_url, show_location, updated_at) VALUES ($1, $2::date[], $3, $4, now())
+      `INSERT INTO sf_cities (slug, event_dates, location_url, show_location, venue, updated_at) VALUES ($1, $2::date[], $3, $4, $5, now())
        ON CONFLICT (slug) DO UPDATE SET event_dates = EXCLUDED.event_dates, location_url = EXCLUDED.location_url,
-         show_location = EXCLUDED.show_location, updated_at = now()`,
-      [city.id, dates, url || null, !!input.showLocation],
+         show_location = EXCLUDED.show_location, venue = EXCLUDED.venue, updated_at = now()`,
+      [city.id, dates, url || null, !!input.showLocation, venue || null],
     )
   } catch (err) {
     console.error("[speedfest] saveCitySchedule failed:", err)
     return { ok: false, error: "Could not save. Please try again." }
   }
-  await logAdmin(admin.email, "settings_schedule", null, { city: city.id, dates, url, show: !!input.showLocation })
+  await logAdmin(admin.email, "settings_schedule", null, { city: city.id, dates, url, show: !!input.showLocation, venue })
   return { ok: true, message: `Saved the schedule for ${city.name}.` }
 }
 

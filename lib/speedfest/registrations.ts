@@ -10,6 +10,8 @@ import { razorpayCreateLink, razorpayVerify } from "./razorpay"
 import { SEAT_TAKEN_SQL } from "./seats"
 import { getSharedSettings } from "./site-settings"
 import { sendAddedCarsEmails, sendBalanceEmails } from "./member-emails"
+import { checkCityFull, entriesLeft, loadRegInfo, regVars } from "./emails/automations"
+import { sendTemplate } from "./emails/send"
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 export function randomCode(len: number): string {
@@ -257,7 +259,7 @@ export type RegistrationView = {
   filled: number
 }
 
-export type PaymentKind = "prereg" | "balance" | "addon"
+export type PaymentKind = "prereg" | "balance" | "addon" | "franchise"
 
 export type SettleResult = {
   state: "paid" | "pending" | "failed" | "unknown"
@@ -318,20 +320,53 @@ async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): P
  * game codes. Safe to call any number of times from the callback, the webhook or the
  * re-check job: only the first successful call changes anything or sends email.
  */
+export type PaymentRow = {
+  id: string
+  registration_id: string | null
+  franchise_id: string | null
+  kind: string
+  amount: number
+  gateway: string
+  gateway_order_id: string | null
+  status: string
+  detail: PaymentDetail | null
+}
+
+export type GatewayCheck = { state: "paid"; paidPaise: number; paymentId: string | null } | { state: "pending" } | { state: "failed" }
+
+/** Asks the gateway (or the simulation switch) whether a payment went through. Changes nothing. */
+export async function checkWithGateway(pay: PaymentRow, hint?: { paymentId?: string | null }): Promise<GatewayCheck> {
+  const shared = await getSharedSettings()
+  if (pay.gateway === "simulation") {
+    // Only payments created while simulation was on can settle this way, and only while it still is.
+    return shared.paymentSimulation ? { state: "paid", paidPaise: pay.amount * 100, paymentId: `SIM-${pay.id}` } : { state: "pending" }
+  }
+  if (!pay.gateway_order_id) return { state: "pending" }
+  const v = await razorpayVerify(
+    { keyId: shared.razorpayKeyId, keySecret: shared.razorpayKeySecret },
+    pay.gateway_order_id,
+    { paymentId: hint?.paymentId ?? null, reference: pay.id },
+  )
+  if (v.state === "paid") {
+    if (v.amountPaise < pay.amount * 100) {
+      console.error("[speedfest] amount mismatch", { reference: pay.id, expected: pay.amount * 100, got: v.amountPaise })
+      return { state: "pending" }
+    }
+    return { state: "paid", paidPaise: v.amountPaise, paymentId: v.paymentId ?? hint?.paymentId ?? null }
+  }
+  return v.state === "failed" ? { state: "failed" } : { state: "pending" }
+}
+
 export async function settlePayment(reference: string, hint?: { paymentId?: string | null }): Promise<SettleResult> {
-  const p = await pool.query<{
-    id: string
-    registration_id: string | null
-    kind: string
-    amount: number
-    gateway: string
-    gateway_order_id: string | null
-    status: string
-    detail: PaymentDetail | null
-  }>(`SELECT id, registration_id, kind, amount, gateway, gateway_order_id, status, detail FROM sf_payments WHERE id = $1`, [
-    reference,
-  ])
+  const p = await pool.query<PaymentRow>(
+    `SELECT id, registration_id, franchise_id, kind, amount, gateway, gateway_order_id, status, detail FROM sf_payments WHERE id = $1`,
+    [reference],
+  )
   const pay = p.rows[0]
+  if (pay?.kind === "franchise") {
+    const { settleFranchisePayment } = await import("./franchise")
+    return settleFranchisePayment(pay, hint)
+  }
   if (!pay || !pay.registration_id || !["prereg", "balance", "addon"].includes(pay.kind)) {
     return { state: "unknown", registration: null }
   }
@@ -344,42 +379,23 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
   let paid = false
   let paidPaise = 0
   let paymentId: string | null = null
-  if (pay.gateway === "simulation") {
-    // Only payments created while simulation was on can settle this way, and only while it still is.
-    const shared = await getSharedSettings()
-    if (shared.paymentSimulation) {
-      paid = true
-      paidPaise = pay.amount * 100
-      paymentId = `SIM-${reference}`
+  const check = await checkWithGateway(pay, hint)
+  if (check.state === "paid") {
+    paid = true
+    paidPaise = check.paidPaise
+    paymentId = check.paymentId
+  } else if (check.state === "failed") {
+    await pool.query(`UPDATE sf_payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'created'`, [reference])
+    if (kind === "prereg") {
+      await pool.query(
+        `UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`,
+        [pay.registration_id],
+      )
+    } else if (kind === "addon") {
+      // Free the seats the add-cars payment was holding.
+      await pool.query(`DELETE FROM sf_entries WHERE payment_id = $1 AND status = 'held'`, [reference])
     }
-  } else if (pay.gateway_order_id) {
-    const shared = await getSharedSettings()
-    const v = await razorpayVerify(
-      { keyId: shared.razorpayKeyId, keySecret: shared.razorpayKeySecret },
-      pay.gateway_order_id,
-      { paymentId: hint?.paymentId ?? null, reference },
-    )
-    if (v.state === "paid") {
-      if (v.amountPaise < pay.amount * 100) {
-        console.error("[speedfest] amount mismatch", { reference, expected: pay.amount * 100, got: v.amountPaise })
-        return { state: "pending", kind, registration: await loadRegistration(pool, pay.registration_id) }
-      }
-      paid = true
-      paidPaise = v.amountPaise
-      paymentId = v.paymentId ?? hint?.paymentId ?? null
-    } else if (v.state === "failed") {
-      await pool.query(`UPDATE sf_payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'created'`, [reference])
-      if (kind === "prereg") {
-        await pool.query(
-          `UPDATE sf_registrations SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`,
-          [pay.registration_id],
-        )
-      } else if (kind === "addon") {
-        // Free the seats the add-cars payment was holding.
-        await pool.query(`DELETE FROM sf_entries WHERE payment_id = $1 AND status = 'held'`, [reference])
-      }
-      return { state: "failed", kind, registration: await loadRegistration(pool, pay.registration_id) }
-    }
+    return { state: "failed", kind, registration: await loadRegistration(pool, pay.registration_id) }
   }
 
   if (!paid) return { state: "pending", kind, registration: await loadRegistration(pool, pay.registration_id) }
@@ -430,6 +446,10 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
           ? sendBalanceEmails(view.id, Math.round(paidPaise / 100))
           : sendAddedCarsEmails(view.id, pay.detail?.cars ?? [], Math.round(paidPaise / 100))
     await send.catch((err) => console.error(`[speedfest] ${kind} emails failed:`, err))
+    if (kind !== "balance") {
+      // New paid entries: the city may just have filled, so the second payment falls due.
+      await checkCityFull(view.cityId).catch((err) => console.error("[speedfest] city-full check failed:", err))
+    }
   }
   return { state: "paid", kind, registration: view }
 }
@@ -565,32 +585,21 @@ export async function sendConfirmationEmails(regId: string, opts: { resend?: boo
     "",
     "Team Turboride",
   ].join("\n")
-  const buyerSent = await sendEmail({
-    to: r.buyer_email,
-    subject: `You are on the grid: Speedfest ${view.cityName} (${view.id})`,
-    body: buyerBody,
-  })
+  const info = await loadRegInfo(regId)
+  const vars = info ? { ...regVars(info), entries_left: String(await entriesLeft(info.cityId)) } : {}
+  // Paid in full at sign-up (added by hand with the second payment): the default copy says the
+  // balance is still due, so these keep the full-payment wording.
+  const buyerSent =
+    fullyPaid || !info
+      ? await sendEmail({
+          to: r.buyer_email,
+          subject: `You are on the grid: Speedfest ${view.cityName} (${view.id})`,
+          body: buyerBody,
+        })
+      : await sendTemplate("signup", r.buyer_email, vars, { force: opts.resend })
 
-  if (r.is_gift && r.notify_recipient && r.recipient_email) {
-    await sendEmail({
-      to: r.recipient_email,
-      subject: `${r.buyer_name} pre-registered you for Turboride Speedfest`,
-      body: [
-        `Hi ${r.recipient_name},`,
-        "",
-        `${r.buyer_name} has pre-registered a Turboride Speedfest drive for you in ${view.cityName}: the ${carLine}, ${DRIVE.lapsPerCar} laps in each car.`,
-        "",
-        `Speedfest opens in ${view.cityName} once the city fills its entries. We will email you the date and venue.`,
-        "",
-        "Your COINRUSH game codes (1 per car):",
-        codes,
-        "Play at https://game.turboridesupercars.com.",
-        "",
-        "To drive you need a valid LMV driving license (1+ years) and experience driving an automatic car.",
-        "",
-        "Team Turboride",
-      ].join("\n"),
-    })
+  if (r.is_gift && r.notify_recipient && r.recipient_email && info) {
+    await sendTemplate("gift", r.recipient_email, vars, { force: opts.resend })
   }
 
   if (opts.resend) return buyerSent.ok

@@ -10,35 +10,71 @@ import { getSharedSettings } from "./site-settings"
  */
 export type SendResult = { ok: boolean; simulated: boolean; error?: string }
 
-export async function sendEmail(input: { to: string; subject: string; body: string }): Promise<SendResult> {
+export type Mailer = {
+  send: (input: { to: string; subject: string; body: string }) => Promise<SendResult>
+  close: () => void
+}
+
+/**
+ * One SMTP connection pool for many emails (the outbox sends hundreds at once). Close it when
+ * done. In simulation, or without SMTP settings, nothing is sent.
+ */
+export async function createMailer(): Promise<Mailer> {
   const s = await getSharedSettings()
   const configured = Boolean(s.smtpHost && s.smtpUser && s.smtpPassword && s.smtpFromEmail)
   if (s.emailSimulation || !configured) {
-    console.log("[speedfest] email simulated:", { to: input.to, subject: input.subject })
-    return { ok: true, simulated: true }
+    return {
+      send: async (input) => {
+        console.log("[speedfest] email simulated:", { to: input.to, subject: input.subject })
+        return { ok: true, simulated: true }
+      },
+      close: () => {},
+    }
   }
+  const transporter = nodemailer.createTransport({
+    pool: true,
+    maxConnections: 3,
+    host: s.smtpHost,
+    port: s.smtpPort,
+    secure: s.smtpPort === 465,
+    auth: { user: s.smtpUser, pass: s.smtpPassword },
+  })
+  return {
+    send: async (input) => {
+      try {
+        await transporter.sendMail({
+          from: `"Turboride Speedfest" <${s.smtpFromEmail}>`,
+          to: input.to,
+          replyTo: CONTACT.email,
+          subject: input.subject,
+          text: input.body,
+          html: renderEmailHtml(input.subject, input.body),
+          headers: { "Auto-Submitted": "auto-generated", "X-Auto-Response-Suppress": "OOF, AutoReply" },
+        })
+        return { ok: true, simulated: false }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "SMTP error"
+        console.error("[speedfest] email failed:", message)
+        return { ok: false, simulated: false, error: message }
+      }
+    },
+    close: () => transporter.close(),
+  }
+}
+
+export async function sendEmail(input: { to: string; subject: string; body: string }): Promise<SendResult> {
+  const mailer = await createMailer()
   try {
-    const transporter = nodemailer.createTransport({
-      host: s.smtpHost,
-      port: s.smtpPort,
-      secure: s.smtpPort === 465,
-      auth: { user: s.smtpUser, pass: s.smtpPassword },
-    })
-    await transporter.sendMail({
-      from: `"Turboride Speedfest" <${s.smtpFromEmail}>`,
-      to: input.to,
-      replyTo: CONTACT.email,
-      subject: input.subject,
-      text: input.body,
-      html: renderEmailHtml(input.subject, input.body),
-      headers: { "Auto-Submitted": "auto-generated", "X-Auto-Response-Suppress": "OOF, AutoReply" },
-    })
-    return { ok: true, simulated: false }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "SMTP error"
-    console.error("[speedfest] email failed:", message)
-    return { ok: false, simulated: false, error: message }
+    return await mailer.send(input)
+  } finally {
+    mailer.close()
   }
+}
+
+/** The address emails are sent from, for the admin preview. */
+export async function getFromAddress(): Promise<string> {
+  const s = await getSharedSettings()
+  return s.smtpFromEmail || CONTACT.email
 }
 
 /** Admin alerts go to the booking app's alert address, falling back to the public inbox. */

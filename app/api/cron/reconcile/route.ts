@@ -3,11 +3,16 @@ import { getAlertAdmin } from "@/lib/speedfest/admin/auth"
 import { dailySummary } from "@/lib/speedfest/admin/stats"
 import { inr } from "@/lib/speedfest/catalog"
 import { sendEmail } from "@/lib/speedfest/email"
+import { queueDailyReminders } from "@/lib/speedfest/emails/automations"
+import { drainOutbox } from "@/lib/speedfest/emails/send"
 import { reconcilePayments } from "@/lib/speedfest/registrations"
+
+export const maxDuration = 300
 
 /**
  * Daily job (Vercel Cron, 9:00 am India time) with CRON_SECRET: re-checks unconfirmed
- * payments with Razorpay, then emails the admin yesterday's summary if they asked for it.
+ * payments with Razorpay, emails the admin yesterday's summary if they asked for it, queues
+ * the second payment and event reminders, and sends what is waiting in the email outbox.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET
@@ -47,5 +52,12 @@ export async function GET(req: NextRequest) {
     console.error("[speedfest] daily summary failed:", err)
     summary = "failed"
   }
-  return NextResponse.json({ ok: true, ...result, summary })
+  let reminders = { secondReminders: 0, eventReminders: 0 }
+  try {
+    reminders = await queueDailyReminders()
+  } catch (err) {
+    console.error("[speedfest] reminders failed:", err)
+  }
+  const outbox = await drainOutbox(180_000)
+  return NextResponse.json({ ok: true, ...result, summary, ...reminders, outbox })
 }
