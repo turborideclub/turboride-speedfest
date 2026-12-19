@@ -529,7 +529,7 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
         car,
       ])
     }
-    await issueGameCodes(client, regId, city.id, payment === "full" ? "confirmed" : "prereg_paid")
+    await issueGameCodes(client, regId, payment === "full" ? "confirmed" : "prereg_paid")
     await client.query(
       `INSERT INTO sf_payments (id, registration_id, kind, amount, gateway, gateway_payment_id, status, amount_paid, paid_at)
        VALUES ($1, $2, 'prereg', $3, 'manual', $4, 'paid', $3, now())`,

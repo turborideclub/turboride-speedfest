@@ -208,38 +208,65 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
   return { ok: true, reference: payRef, redirectUrl: link.url }
 }
 
+// COINRUSH voucher codes use the game's own format: 12 characters, XXXX-XXXX-XXXX, no 0/O/1/I/L.
+const VOUCHER_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+
+function newVoucherCode(): { code: string; normalized: string } {
+  let s = ""
+  for (let i = 0; i < 12; i++) s += VOUCHER_ALPHABET[randomInt(VOUCHER_ALPHABET.length)]
+  return { code: `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`, normalized: s }
+}
+
+/** Leaderboard name, same rule as the contest app: first name + last initial, max 20 characters. */
+function playerName(name: string | null | undefined): string {
+  const parts = (name ?? "").replace(/[^a-zA-Z0-9\s]/g, "").trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return "Member"
+  if (parts.length === 1) return parts[0].slice(0, 20)
+  return `${parts[0]} ${parts[parts.length - 1].charAt(0).toUpperCase()}`.slice(0, 20)
+}
+
 /**
- * Marks a registration's held entries as paid and gives each one a COINRUSH game code
- * (SF-BLR-XXXX). Without a payment id it takes the sign-up entries; with one, only the cars
- * that payment added in the members area. Run inside the caller's transaction.
+ * Marks a registration's held entries as paid and gives each one a COINRUSH voucher code.
+ * Each code is also added to game_vouchers (the table the game checks codes against), as a
+ * ₹1,000 tier voucher (voucher_type '1') so scores go to the existing leaderboard.
+ * Without a payment id it takes the sign-up entries; with one, only the cars that payment
+ * added in the members area. Run inside the caller's transaction.
  */
 export async function issueGameCodes(
   client: Pick<PoolClient, "query">,
   regId: string,
-  citySlug: string,
   status: "prereg_paid" | "confirmed",
   paymentId: string | null = null,
 ): Promise<void> {
-  const cityCode = getCity(citySlug)?.code ?? "SF"
   const entries = await client.query<{ id: string }>(
     paymentId
       ? `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' AND payment_id = $2 ORDER BY id`
       : `SELECT id FROM sf_entries WHERE registration_id = $1 AND status = 'held' AND payment_id IS NULL ORDER BY id`,
     paymentId ? [regId, paymentId] : [regId],
   )
+  if (!entries.rows.length) return
+  const reg = await client.query<{ buyer_name: string }>(`SELECT buyer_name FROM sf_registrations WHERE id = $1`, [regId])
+  const name = playerName(reg.rows[0]?.buyer_name)
+  const playerId = `u_${regId.toLowerCase()}`
   for (const e of entries.rows) {
-    let done = false
-    // Retry on the (very unlikely) clash of a random code.
-    for (let attempt = 0; attempt < 5 && !done; attempt++) {
-      const code = `SF-${cityCode}-${randomCode(4)}`
-      const up = await client.query(
-        `UPDATE sf_entries SET status = $3, game_code = $2, hold_expires_at = NULL
-          WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $2)`,
-        [e.id, code, status],
+    let code: string | null = null
+    // Retry on the (very unlikely) clash of a random code. ON CONFLICT keeps the transaction usable.
+    for (let attempt = 0; attempt < 5 && !code; attempt++) {
+      const v = newVoucherCode()
+      const ins = await client.query(
+        `INSERT INTO game_vouchers (code, normalized_code, user_id, player_id, player_name, order_id, voucher_type, status)
+         SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, '1', 'active'
+          WHERE NOT EXISTS (SELECT 1 FROM sf_entries WHERE game_code = $1::text)
+         ON CONFLICT DO NOTHING`,
+        [v.code, v.normalized, regId, playerId, name, paymentId ?? regId],
       )
-      done = (up.rowCount ?? 0) > 0
+      if ((ins.rowCount ?? 0) > 0) code = v.code
     }
-    if (!done) await client.query(`UPDATE sf_entries SET status = $2, hold_expires_at = NULL WHERE id = $1`, [e.id, status])
+    await client.query(`UPDATE sf_entries SET status = $3, game_code = $2, hold_expires_at = NULL WHERE id = $1`, [
+      e.id,
+      code,
+      status,
+    ])
   }
 }
 
@@ -418,10 +445,7 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
           `UPDATE sf_registrations SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = $1`,
           [pay.registration_id],
         )
-        const reg = await client.query<{ city_slug: string }>(`SELECT city_slug FROM sf_registrations WHERE id = $1`, [
-          pay.registration_id,
-        ])
-        await issueGameCodes(client, pay.registration_id, reg.rows[0]?.city_slug ?? "", "prereg_paid")
+        await issueGameCodes(client, pay.registration_id, "prereg_paid")
       } else if (kind === "balance") {
         await applyBalance(client, pay.registration_id, pay.detail)
       } else {
@@ -517,7 +541,7 @@ async function applyAddedCars(client: Pick<PoolClient, "query">, regId: string, 
     }
   }
   if (!applied) return
-  await issueGameCodes(client, regId, reg.city_slug, detail?.full ? "confirmed" : "prereg_paid", reference)
+  await issueGameCodes(client, regId, detail?.full ? "confirmed" : "prereg_paid", reference)
   const net = reg.price_per_car - reg.discount_per_car
   await client.query(
     `UPDATE sf_registrations
