@@ -12,7 +12,7 @@ const barlowCondensed = Barlow_Condensed({
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://speedfest.turboridesupercars.com"),
-  title: "Turboride Speedfest | Drive up to 5 supercars. Pre-register for ₹1,000 per car",
+  title: "Turboride Speedfest: Drive Porsche, Lamborghini, Ferrari, McLaren & Mustang Supercars",
   description:
     "Turboride Speedfest is coming to 10 cities. Pick 1 to 5 supercars: Porsche 911, Lamborghini Huracán, Ferrari 488, McLaren GT and Mustang GT, 5 km behind the wheel of each. The first city to fill 250 entries goes first. Pre-register for ₹1,000 per car.",
   icons: {

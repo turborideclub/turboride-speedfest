@@ -1,6 +1,6 @@
 "use client"
 
-import { MessageCircle, Phone } from "lucide-react"
+import { Mail, MessageCircle, Phone } from "lucide-react"
 import { useTransition } from "react"
 import { markMessageAction } from "@/app/admin/actions"
 import { btn } from "@/components/ui/btn"
@@ -23,19 +23,28 @@ export function MessageList({ rows }: { rows: ContactMessage[] }) {
                 {!m.read ? <span className="size-2 rounded-full bg-primary" aria-label="Unread" /> : null}
                 {m.name}
               </p>
-              <p className="text-sm text-muted-foreground">
-                +91 {m.mobile} · {fmtDateTime(m.createdAt)}
+              <p className="text-sm break-all text-muted-foreground">
+                {m.email ?? `+91 ${m.mobile}`} · {fmtDateTime(m.createdAt)}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <a href={`tel:+91${m.mobile}`} className={btn("outline", "h-9 px-3")}>
-                <Phone />
-                Call
-              </a>
-              <a href={`https://wa.me/91${m.mobile}`} target="_blank" rel="noreferrer" className={btn("outline", "h-9 px-3")}>
-                <MessageCircle />
-                WhatsApp
-              </a>
+              {m.email ? (
+                <a href={`mailto:${m.email}?subject=${encodeURIComponent(`Re: ${m.subject ?? "Your Speedfest question"}`)}`} className={btn("outline", "h-9 px-3")}>
+                  <Mail />
+                  Reply
+                </a>
+              ) : (
+                <>
+                  <a href={`tel:+91${m.mobile}`} className={btn("outline", "h-9 px-3")}>
+                    <Phone />
+                    Call
+                  </a>
+                  <a href={`https://wa.me/91${m.mobile}`} target="_blank" rel="noreferrer" className={btn("outline", "h-9 px-3")}>
+                    <MessageCircle />
+                    WhatsApp
+                  </a>
+                </>
+              )}
               <button
                 type="button"
                 disabled={pending}
@@ -46,7 +55,8 @@ export function MessageList({ rows }: { rows: ContactMessage[] }) {
               </button>
             </div>
           </div>
-          <p className="leading-relaxed whitespace-pre-wrap">{m.message}</p>
+          {m.subject ? <p className="font-medium break-words">{m.subject}</p> : null}
+          <p className="leading-relaxed break-words whitespace-pre-wrap">{m.message}</p>
         </li>
       ))}
     </ul>

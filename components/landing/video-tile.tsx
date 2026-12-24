@@ -10,7 +10,7 @@ function youtubeId(url: string): string {
 }
 
 /** Thumbnail with a play button; tapping swaps in the YouTube player. */
-export function VideoTile({ url, title, thumbnail, rounded, playSize, iconSize, thumbWidth, thumbHeight }: {
+export function VideoTile({ url, title, thumbnail, rounded, playSize, iconSize, thumbWidth, thumbHeight, tabIndex }: {
   url: string
   title: string
   thumbnail?: string
@@ -19,6 +19,7 @@ export function VideoTile({ url, title, thumbnail, rounded, playSize, iconSize, 
   iconSize: string
   thumbWidth: number
   thumbHeight: number
+  tabIndex?: number
 }) {
   const [playing, setPlaying] = useState(false)
   const id = youtubeId(url)
@@ -36,6 +37,7 @@ export function VideoTile({ url, title, thumbnail, rounded, playSize, iconSize, 
   return (
     <button
       type="button"
+      tabIndex={tabIndex}
       aria-label={`Play video: ${title}`}
       onClick={() => setPlaying(true)}
       className={cn(

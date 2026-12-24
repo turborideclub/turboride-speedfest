@@ -148,16 +148,37 @@ export async function getDashboard(): Promise<DashboardData> {
   }
 }
 
-export type ContactMessage = { id: number; name: string; mobile: string; message: string; createdAt: string; read: boolean }
+export type ContactMessage = {
+  id: number
+  name: string
+  email: string | null
+  /** Only on messages sent before the form asked for an email. */
+  mobile: string | null
+  subject: string | null
+  message: string
+  createdAt: string
+  read: boolean
+}
 
 export async function listMessages(): Promise<{ rows: ContactMessage[]; unread: number }> {
-  const res = await pool.query<{ id: string; name: string; mobile: string; message: string; created_at: Date; read_at: Date | null }>(
-    `SELECT id, name, mobile, message, created_at, read_at FROM sf_contact_messages ORDER BY created_at DESC LIMIT 300`,
+  const res = await pool.query<{
+    id: string
+    name: string
+    email: string | null
+    mobile: string | null
+    subject: string | null
+    message: string
+    created_at: Date
+    read_at: Date | null
+  }>(
+    `SELECT id, name, email, mobile, subject, message, created_at, read_at FROM sf_contact_messages ORDER BY created_at DESC LIMIT 300`,
   )
   const rows = res.rows.map((r) => ({
     id: Number(r.id),
     name: r.name,
+    email: r.email,
     mobile: r.mobile,
+    subject: r.subject,
     message: r.message,
     createdAt: new Date(r.created_at).toISOString(),
     read: !!r.read_at,

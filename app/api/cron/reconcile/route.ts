@@ -11,8 +11,8 @@ export const maxDuration = 300
 
 /**
  * Daily job (Vercel Cron, 9:00 am India time) with CRON_SECRET: re-checks unconfirmed
- * payments with Razorpay, emails the admin yesterday's summary if they asked for it, queues
- * the second payment and event reminders, and sends what is waiting in the email outbox.
+ * payments with Razorpay, emails the admin yesterday's summary (if it is on and there were new pre-registrations),
+ * queues the second payment and event reminders, and sends what is waiting in the email outbox.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET
@@ -21,32 +21,36 @@ export async function GET(req: NextRequest) {
   }
   const result = await reconcilePayments()
 
-  let summary: "sent" | "off" | "failed" = "off"
+  let summary: "sent" | "off" | "none" | "failed" = "off"
   try {
     const admin = await getAlertAdmin()
     if (admin?.dailySummary) {
       const s = await dailySummary()
-      const day = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" }).format(
-        new Date(`${s.date}T00:00:00Z`),
-      )
-      const sent = await sendEmail({
-        to: admin.email,
-        subject: `Speedfest daily summary: ${s.newBookings} pre-registration${s.newBookings === 1 ? "" : "s"} on ${day}`,
-        body: [
-          `Hi ${admin.name.split(" ")[0]},`,
-          "",
-          `Here is ${day}:`,
-          "",
-          `New pre-registrations: ${s.newBookings} (${s.newEntries} car entr${s.newEntries === 1 ? "y" : "ies"})`,
-          `Collected: ${inr(s.collected)}`,
-          `Refunds marked: ${s.refunds}${s.refunds ? ` (${inr(s.refunded)})` : ""}`,
-          "",
-          `Full details: ${process.env.NEXT_PUBLIC_SITE_URL || "https://speedfest.turboridesupercars.com"}/admin`,
-          "",
-          "You get this because the daily summary is on in Settings, Admin profile.",
-        ].join("\n"),
-      })
-      summary = sent.ok ? "sent" : "failed"
+      if (s.newBookings === 0) {
+        summary = "none"
+      } else {
+        const day = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" }).format(
+          new Date(`${s.date}T00:00:00Z`),
+        )
+        const sent = await sendEmail({
+          to: admin.email,
+          subject: `Speedfest daily summary: ${s.newBookings} pre-registration${s.newBookings === 1 ? "" : "s"} on ${day}`,
+          body: [
+            `Hi ${admin.name.split(" ")[0]},`,
+            "",
+            `Here is ${day}:`,
+            "",
+            `New pre-registrations: ${s.newBookings} (${s.newEntries} car entr${s.newEntries === 1 ? "y" : "ies"})`,
+            `Collected: ${inr(s.collected)}`,
+            `Refunds marked: ${s.refunds}${s.refunds ? ` (${inr(s.refunded)})` : ""}`,
+            "",
+            `Full details: ${process.env.NEXT_PUBLIC_SITE_URL || "https://speedfest.turboridesupercars.com"}/admin`,
+            "",
+            "You get this because the daily summary is on in Settings, Admin profile.",
+          ].join("\n"),
+        })
+        summary = sent.ok ? "sent" : "failed"
+      }
     }
   } catch (err) {
     console.error("[speedfest] daily summary failed:", err)

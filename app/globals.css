@@ -109,3 +109,38 @@
     transform: scaleX(0);
   }
 }
+
+/* Self-scrolling strips (driver photos and videos). */
+.marquee {
+  overflow: hidden;
+}
+
+.marquee-track {
+  animation: marquee 120s linear infinite;
+}
+
+.marquee-track[data-reverse] {
+  animation-direction: reverse;
+}
+
+.marquee:hover .marquee-track,
+.marquee:focus-within .marquee-track,
+.marquee:has(iframe) .marquee-track {
+  animation-play-state: paused;
+}
+
+/* Half the track plus half the 1rem gap between the two copies. */
+@keyframes marquee {
+  to {
+    transform: translateX(calc(-50% - 0.5rem));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee {
+    overflow-x: auto;
+  }
+  .marquee-track {
+    animation: none;
+  }
+}

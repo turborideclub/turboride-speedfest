@@ -1,4 +1,6 @@
-import { Quote, Star } from "lucide-react"
+import { Star } from "lucide-react"
+import { DriverPhotos, DriverVideos } from "./driver-gallery"
+import { GoogleReviews } from "./google-reviews"
 import { VideoTile } from "./video-tile"
 
 export function AboutSection() {
@@ -87,48 +89,16 @@ export function AboutSection() {
             </li>
           </ul>
         </div>
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <h3 className="font-display text-3xl leading-none font-extrabold uppercase italic">
-            What our drivers say
+            Live Google Reviews
           </h3>
-          <div className="grid gap-x-4 gap-y-8 md:grid-cols-3">
-            <div className="flex flex-col gap-4">
-              <figure className="flex flex-1 flex-col gap-4 rounded-xl border bg-card p-6">
-                <Quote className="size-6 text-primary" aria-hidden="true" />
-                <blockquote className="text-lg leading-relaxed text-pretty">
-                  It was an amazing experience to witness the joy of driving the supercar! Must try and especially don't forget to capture your experience!
-                </blockquote>
-                <figcaption className="text-sm text-muted-foreground">
-                  Rahul
-                </figcaption>
-              </figure>
-              <img alt="Turboride customer leaning against the rear of the yellow Porsche 718 Cayman at sunset" loading="lazy" width="1200" height="900" decoding="async" data-nimg="1" className="aspect-4/3 w-full rounded-xl bg-muted object-cover" style={{color: "transparent", objectPosition: "center 70%"}} src="/speedfest/customers/customer-1.jpg" />
-            </div>
-            <div className="flex flex-col gap-4">
-              <figure className="flex flex-1 flex-col gap-4 rounded-xl border bg-card p-6">
-                <Quote className="size-6 text-primary" aria-hidden="true" />
-                <blockquote className="text-lg leading-relaxed text-pretty">
-                  Driving the Porsche 718 Cayman at 120 km/h was pure exhilaration. Laser-sharp steering response and unmistakable exhaust growl.
-                </blockquote>
-                <figcaption className="text-sm text-muted-foreground">
-                  Naveen
-                </figcaption>
-              </figure>
-              <img alt="Turboride customer standing in front of the yellow Porsche 718 Cayman" loading="lazy" width="1200" height="900" decoding="async" data-nimg="1" className="aspect-4/3 w-full rounded-xl bg-muted object-cover" style={{color: "transparent", objectPosition: "center 40%"}} src="/speedfest/customers/customer-2.jpg" />
-            </div>
-            <div className="flex flex-col gap-4">
-              <figure className="flex flex-1 flex-col gap-4 rounded-xl border bg-card p-6">
-                <Quote className="size-6 text-primary" aria-hidden="true" />
-                <blockquote className="text-lg leading-relaxed text-pretty">
-                  The complimentary photoshoot session right after the drive was stunning. We took home high-definition images beside the yellow Cayman.
-                </blockquote>
-                <figcaption className="text-sm text-muted-foreground">
-                  Arjun and Sneha
-                </figcaption>
-              </figure>
-              <img alt="Two Turboride customers laughing beside the yellow Porsche 718 Cayman" loading="lazy" width="1200" height="900" decoding="async" data-nimg="1" className="aspect-4/3 w-full rounded-xl bg-muted object-cover" style={{color: "transparent"}} src="/speedfest/customers/customer-3.jpg" />
-            </div>
-          </div>
+          <GoogleReviews />
+          <DriverPhotos />
+          <h4 className="text-lg font-semibold">
+            More driver videos
+          </h4>
+          <DriverVideos />
         </div>
       </div>
     </section>

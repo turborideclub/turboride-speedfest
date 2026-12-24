@@ -83,7 +83,7 @@ export function ProfileForm({ initial }: { initial: Profile }) {
           />
           <Row
             label="Send me a daily summary"
-            hint="Yesterday's pre-registrations and refunds, each morning."
+            hint="Yesterday's pre-registrations and refunds, each morning. Only sent if there were new pre-registrations."
             checked={p.dailySummary}
             onChange={(x) => setP({ ...p, dailySummary: x })}
           />
