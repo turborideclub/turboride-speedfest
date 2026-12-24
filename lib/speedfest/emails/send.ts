@@ -29,6 +29,8 @@ export async function getCopyConfig(): Promise<CopyConfig> {
     pricePerCar: cfg.pricePerCar,
     discountPercent: cfg.discountPercent,
     preRegPerCar: cfg.preRegPerCar,
+    secondPercent: cfg.secondPercent,
+    comboDiscountPercent: cfg.comboDiscountPercent,
     entriesPerCar: cfg.entriesPerCar,
     daysToFill: cfg.daysToFill,
   }

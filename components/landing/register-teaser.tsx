@@ -4,11 +4,12 @@ import { inr } from "@/lib/speedfest/catalog"
 import type { RaceRow } from "./cities"
 
 /** Landing-page sign-up start: pick a city, then continue to /register for cars and details. */
-export function RegisterTeaser({ rows, entriesPerCity, preRegPerCar, discountPercent, paused }: {
+export function RegisterTeaser({ rows, entriesPerCity, preRegPerCar, discountPercent, secondPercent, paused }: {
   rows: (RaceRow & { open: boolean })[]
   entriesPerCity: number
   preRegPerCar: number
   discountPercent: number
+  secondPercent: number
   paused: boolean
 }) {
   return (
@@ -21,7 +22,7 @@ export function RegisterTeaser({ rows, entriesPerCity, preRegPerCar, discountPer
               Hold your spot for {inr(preRegPerCar)} per car
             </h2>
             <p className="text-lg leading-relaxed text-pretty text-muted-foreground">
-              Pick 1 to 5 cars. The balance is only due once your city fills its {entriesPerCity} entries.
+              Pick 1 to 5 cars. Pay {inr(preRegPerCar)} per car today, {secondPercent}% of {discountPercent > 0 ? "the discounted price" : "the price"} when your city fills, and the balance on event day.
             </p>
           </div>
           <ul className="flex flex-col gap-3">

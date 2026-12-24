@@ -1,6 +1,7 @@
 import "server-only"
 import { pool } from "@/lib/db"
-import { CARS, CITIES, getCity } from "../catalog"
+import { CARS, CITIES, getCity, inr } from "../catalog"
+import { COMBO_PACKAGES, quote } from "../pricing"
 import { DEFAULT_CONFIG, type SpeedfestConfig } from "../config"
 import { normaliseWorkingDay, validateWorkingDay, type WorkingDay } from "../schedule"
 import { getSharedSettings } from "../site-settings"
@@ -99,6 +100,8 @@ export type GlobalControlsInput = {
   pricePerCar: number
   discountPercent: number
   preRegPerCar: number
+  secondPercent: number
+  comboDiscountPercent: number
   cities: CityControl[]
 }
 
@@ -116,6 +119,8 @@ export async function saveGlobalControls(admin: Admin, input: GlobalControlsInpu
   const pricePerCar = intIn(input.pricePerCar, 1, 10_000_000)
   const discountPercent = intIn(input.discountPercent, 0, 90)
   const preRegPerCar = intIn(input.preRegPerCar, 1, 10_000_000)
+  const secondPercent = intIn(input.secondPercent, 1, 100)
+  const comboDiscountPercent = intIn(input.comboDiscountPercent, 0, 90)
   if (entriesPerCar === null) return { ok: false, error: "Entries per car must be a whole number from 1 to 1,000." }
   if (bufferPerCar === null) return { ok: false, error: "Buffer entries must be a whole number from 0 to 100." }
   if (paidSeatsPerCar === null) return { ok: false, error: "Paid seats per car must be a whole number from 1 to 1,000." }
@@ -123,8 +128,16 @@ export async function saveGlobalControls(admin: Admin, input: GlobalControlsInpu
   if (pricePerCar === null) return { ok: false, error: "Enter the price per car in rupees." }
   if (discountPercent === null) return { ok: false, error: "The discount must be 0 to 90%." }
   if (preRegPerCar === null) return { ok: false, error: "Enter the pre-registration amount per car." }
-  const afterDiscount = pricePerCar - Math.round((pricePerCar * discountPercent) / 100)
-  if (preRegPerCar > afterDiscount) return { ok: false, error: "The pre-registration amount cannot be more than the price after the discount." }
+  if (secondPercent === null) return { ok: false, error: "The second payment must be 1 to 100% of the price." }
+  if (comboDiscountPercent === null) return { ok: false, error: "The Supercar Combo Discount must be 0 to 90%." }
+  // The first two payments must fit in the price, for 1 car and for the cheapest all-cars package.
+  const price = { pricePerCar, discountPercent, preRegPerCar, secondPercent, comboDiscountPercent }
+  for (const q of [quote(1, price), ...COMBO_PACKAGES.map((p) => quote(CARS.length, price, { laps: p.laps, combo: true }))]) {
+    if (q.carCount * preRegPerCar + Math.round((q.total * secondPercent) / 100) > q.total) {
+      const what = q.carCount === 1 ? "1 car" : `all ${CARS.length} cars, ${q.laps} laps`
+      return { ok: false, error: `The first and second payments add up to more than the price for ${what} (${inr(q.total)}). Lower one of them.` }
+    }
+  }
 
   const values: Partial<SpeedfestConfig> = {
     bookingsPaused: !!input.bookingsPaused,
@@ -137,6 +150,8 @@ export async function saveGlobalControls(admin: Admin, input: GlobalControlsInpu
     pricePerCar,
     discountPercent,
     preRegPerCar,
+    secondPercent,
+    comboDiscountPercent,
   }
 
   const cityRows = CITIES.map((c) => {

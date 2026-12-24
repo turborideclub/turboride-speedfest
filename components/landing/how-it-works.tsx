@@ -11,10 +11,10 @@ export function HowItWorks({ cfg, maxCars, entriesPerCity }: { cfg: PriceConfig;
             How it works
           </p>
           <h2 className="font-display text-4xl leading-none font-extrabold text-balance break-words uppercase italic sm:text-5xl">
-            Two payments. Start with {inr(cfg.preRegPerCar)} per car.
+            Three payments. Start with {inr(cfg.preRegPerCar)} per car.
           </h2>
           <p className="text-lg leading-relaxed text-pretty text-muted-foreground">
-            {inr(cfg.preRegPerCar)} per car holds your spot today. You pay the balance only when your city fills its {entriesPerCity} entries, and nothing on event day.
+            {inr(cfg.preRegPerCar)} per car holds your spot today. Pay {cfg.secondPercent}% when your city fills, then the balance on event day.
           </p>
         </div>
         <div className="grid gap-8 lg:grid-cols-[1fr_24rem] lg:items-start">
@@ -55,12 +55,12 @@ export function HowItWorks({ cfg, maxCars, entriesPerCity }: { cfg: PriceConfig;
                   Your city is on
                 </h3>
                 <p className="leading-relaxed text-muted-foreground">
-                  Your second payment is due only now. It is the balance, and it confirms your drive.
+                  Pay {cfg.secondPercent}% of {cfg.discountPercent > 0 ? "the discounted car price" : "the car price"} to confirm your drive.
                 </p>
               </div>
               <p className="col-start-2 flex items-baseline gap-2 sm:col-start-3 sm:flex-col sm:items-end sm:gap-1">
                 <span className="font-display text-4xl leading-none font-extrabold italic">
-                  {inr(one.balance)}
+                  {inr(one.second)}
                 </span>
                 <span className="text-sm text-muted-foreground">
                   per car
@@ -76,20 +76,23 @@ export function HowItWorks({ cfg, maxCars, entriesPerCity }: { cfg: PriceConfig;
                   On event day
                 </p>
                 <h3 className="text-xl font-semibold">
-                  Just drive
+                  Pay your balance
                 </h3>
                 <p className="leading-relaxed text-muted-foreground">
-                  Nothing to pay at the event. Take your cars out.
+                  Pay the remaining balance on event day, then drive.
                 </p>
               </div>
               <p className="col-start-2 flex items-baseline gap-2 sm:col-start-3 sm:flex-col sm:items-end sm:gap-1">
                 <span className="font-display text-4xl leading-none font-extrabold italic">
-                  ₹0
+                  {inr(one.eventDay)}
+                </span>
+                <span className="text-sm text-muted-foreground">
+                  per car
                 </span>
               </p>
             </li>
           </ol>
-          <PriceCalculator cfg={cfg} maxCars={maxCars} entriesPerCity={entriesPerCity} />
+          <PriceCalculator cfg={cfg} maxCars={maxCars} />
         </div>
       </div>
     </section>

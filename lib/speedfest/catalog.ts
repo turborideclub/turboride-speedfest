@@ -13,7 +13,7 @@ export type Car = {
 
 export type City = { id: string; name: string; code: string; region: string }
 
-export const DRIVE = { lapsPerCar: 5, lapKm: 1, pilotLaps: 3, sessionMinutes: 30 } as const
+export const DRIVE = { lapsPerCar: 5, lapKm: 1, sessionMinutes: 30 } as const
 export const KM_PER_CAR = DRIVE.lapsPerCar * DRIVE.lapKm
 
 export const CARS: Car[] = [

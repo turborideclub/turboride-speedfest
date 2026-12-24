@@ -53,6 +53,8 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
               pricePerCar: cfg.pricePerCar,
               discountPercent: cfg.discountPercent,
               preRegPerCar: cfg.preRegPerCar,
+              secondPercent: cfg.secondPercent,
+              comboDiscountPercent: cfg.comboDiscountPercent,
               gstPercent: cfg.gstPercent,
             }}
             entriesPerCar={cfg.entriesPerCar}

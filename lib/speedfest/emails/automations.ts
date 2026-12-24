@@ -2,12 +2,13 @@ import "server-only"
 import { createHash } from "node:crypto"
 import { pool } from "@/lib/db"
 import { fmtEventDate } from "../admin/format"
+import { bonusLines, plural, type BookedBonuses } from "../bonuses"
 import { CARS, CITIES, carNames, getCity, inr } from "../catalog"
 import { getConfig } from "../config"
 import { MEMBERS_URL } from "../urls"
 import { SEAT_TAKEN_SQL } from "../seats"
 import { getTemplate, queueEmails, renderTemplate, sendQueuedSoon, type OutboxItem } from "./send"
-import type { BulkAudience, TemplateId, Vars } from "./templates"
+import { eventDayNote, perkLines, type BulkAudience, type TemplateId, type Vars } from "./templates"
 
 /** A paid booking, with what the email placeholders need. */
 export type RegInfo = {
@@ -23,8 +24,14 @@ export type RegInfo = {
   carIds: string[]
   total: number
   preReg: number
+  /** Second payment, when the city fills. */
   balance: number
   balancePaid: boolean
+  eventDay: number
+  eventDayPaid: boolean
+  discountPercent: number
+  gameCodeCount: number
+  bonuses: BookedBonuses
   paidAt: Date | null
   refundAmount: number | null
 }
@@ -45,6 +52,17 @@ type RegRow = {
   paid_at: Date | null
   refund_amount: number | null
   cars: string[]
+  price_per_car: number
+  discount_per_car: number
+  event_day_amount: number
+  event_day_paid_at: Date | null
+  game_code_count: number | null
+  laps_per_car: number
+  has_bonuses: boolean
+  combo_percent: number
+  combo_discount: number
+  reel_ids: string[] | null
+  passenger_cars: string[] | null
 }
 
 /** Bookings matching a WHERE clause on sf_registrations r, with their paid cars. */
@@ -52,6 +70,8 @@ export async function loadRegInfos(where: string, params: unknown[]): Promise<Re
   const r = await pool.query<RegRow>(
     `SELECT r.id, r.city_slug, r.buyer_name, r.buyer_email, r.is_gift, r.recipient_name, r.recipient_email, r.notify_recipient,
             r.total_amount, r.prereg_amount, r.balance_amount, r.balance_paid_at, r.paid_at, r.refund_amount,
+            r.price_per_car, r.discount_per_car, r.event_day_amount, r.event_day_paid_at, r.game_code_count, r.laps_per_car,
+            r.has_bonuses, r.combo_percent, r.combo_discount, r.reel_ids, r.passenger_cars,
             array(SELECT e.car_slug FROM sf_entries e
                    WHERE e.registration_id = r.id AND e.status IN ('prereg_paid', 'confirmed', 'cancelled')
                      AND (r.status = 'refunded' OR e.status <> 'cancelled')
@@ -74,6 +94,18 @@ export async function loadRegInfos(where: string, params: unknown[]): Promise<Re
     preReg: x.prereg_amount,
     balance: x.balance_amount,
     balancePaid: Boolean(x.balance_paid_at),
+    eventDay: x.event_day_amount,
+    eventDayPaid: Boolean(x.event_day_paid_at),
+    discountPercent: x.price_per_car > 0 ? Math.round((x.discount_per_car / x.price_per_car) * 100) : 0,
+    gameCodeCount: x.game_code_count ?? (x.cars ?? []).length,
+    bonuses: {
+      laps: x.laps_per_car,
+      hasBonuses: x.has_bonuses,
+      comboPercent: x.combo_percent,
+      comboDiscount: x.combo_discount,
+      reelIds: x.reel_ids ?? [],
+      passengerCars: x.passenger_cars ?? [],
+    },
     paidAt: x.paid_at,
     refundAmount: x.refund_amount,
   }))
@@ -97,6 +129,11 @@ export function regVars(r: RegInfo): Vars {
     cars: carNames(r.carIds),
     paid_amount: inr(r.preReg),
     balance_amount: inr(r.balance),
+    event_day_amount: inr(r.eventDayPaid ? 0 : r.eventDay),
+    event_day_note: eventDayNote(r.eventDay, r.eventDayPaid),
+    laps: String(r.bonuses.laps),
+    perks: perkLines(r.discountPercent, bonusLines(r.bonuses)),
+    game_codes: plural(r.gameCodeCount, "voucher code"),
     total_amount: inr(r.total),
     members_link: membersLink(r.id),
     pay_link: `${membersLink(r.id)}#booking`,

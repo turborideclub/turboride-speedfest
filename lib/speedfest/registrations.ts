@@ -2,8 +2,11 @@ import "server-only"
 import { randomInt } from "node:crypto"
 import type { PoolClient } from "pg"
 import { pool } from "@/lib/db"
-import { CARS, KM_PER_CAR, DRIVE, carNames, getCity, inr } from "./catalog"
+import { bonusOfferIsOpen } from "./bonus-offer"
+import { bonusLines, cleanPassengerCars, cleanReels, plural, type BookedBonuses } from "./bonuses"
+import { CARS, DRIVE, carNames, getCity, inr } from "./catalog"
 import { getCityStates, getConfig, quote } from "./config"
+import { comboPackage, splitPayments } from "./pricing"
 import { getAlertAdmin } from "./admin/auth"
 import { getAdminEmail, sendEmail } from "./email"
 import { razorpayCreateLink, razorpayVerify } from "./razorpay"
@@ -12,6 +15,7 @@ import { getSharedSettings } from "./site-settings"
 import { sendAddedCarsEmails, sendBalanceEmails } from "./member-emails"
 import { checkCityFull, entriesLeft, loadRegInfo, regVars } from "./emails/automations"
 import { sendTemplate } from "./emails/send"
+import { eventDayNote } from "./emails/templates"
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 export function randomCode(len: number): string {
@@ -38,9 +42,19 @@ export type PreRegInput = {
   recipient?: { name: string; email: string; phone: string }
   notifyRecipient?: boolean
   eligibility: { license: boolean; automatic: boolean }
+  /** All 5 cars only: the package, what to pay today, and the timed bonuses while the offer runs. */
+  combo?: {
+    laps: number
+    payForOne: boolean
+    bonus: { token: string; coupon: boolean; reels: string[]; passengerCars: string[] } | null
+  }
+  /** The total the buyer saw. A different price on the server stops the payment. */
+  expectedTotal: number
 }
 
-export type PreRegResult = { ok: true; redirectUrl: string; reference: string } | { ok: false; error: string }
+export type PreRegResult =
+  | { ok: true; redirectUrl: string; reference: string }
+  | { ok: false; error: string; bonusExpired?: boolean }
 
 export type Person = { name: string; email: string; phone: string }
 
@@ -55,7 +69,7 @@ export function validPerson(p: Person | undefined, who: string): Person | string
 }
 
 /**
- * Hold seats and start the ₹1,000-per-car payment. Seats are checked and held inside one
+ * Hold seats and start the first payment (₹1,000 per car, or for one car with the all-5 option). Seats are checked and held inside one
  * transaction with a per-city lock, so two buyers can never take the last seat together.
  */
 export async function createPreRegistration(input: PreRegInput, origin: string): Promise<PreRegResult> {
@@ -104,8 +118,22 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
     return { ok: false, error: "You already have spots on hold. Finish that payment, or try again in 30 minutes." }
   }
 
-  const q = quote(carIds.length, cfg)
-  const discountPerCar = Math.round((cfg.pricePerCar * cfg.discountPercent) / 100)
+  // All 5 cars: a package must be picked, and the bonuses only count while their timer runs.
+  const combo = carIds.length === CARS.length ? input.combo : undefined
+  const pkg = combo ? comboPackage(Number(combo.laps)) : undefined
+  if (carIds.length === CARS.length && !pkg) return { ok: false, error: "Choose a package to continue." }
+  const bonus = pkg && combo?.bonus ? combo.bonus : null
+  if (bonus && !(await bonusOfferIsOpen(String(bonus.token ?? "")))) {
+    return { ok: false, bonusExpired: true, error: "Your bonus offer has expired. Check the updated price, then pay to continue." }
+  }
+  const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
+  const reelIds = bonus && pkg ? cleanReels(strings(bonus.reels), pkg) : []
+  const passengerCars = bonus ? cleanPassengerCars(strings(bonus.passengerCars)) : []
+
+  const q = quote(carIds.length, cfg, { laps: pkg?.laps, combo: bonus?.coupon === true, payForOne: combo?.payForOne === true })
+  if (Number(input.expectedTotal) !== q.total) {
+    return { ok: false, error: "The price has changed. Refresh the page to see the new price, then try again." }
+  }
   const capacity = cfg.entriesPerCar + cfg.bufferPerCar
   const holdMs = cfg.holdMinutes * 60_000
   const regId = `SF-${randomCode(6)}`
@@ -136,8 +164,11 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
       `INSERT INTO sf_registrations
          (id, city_slug, buyer_name, buyer_email, buyer_phone, is_gift, recipient_name, recipient_email,
           recipient_phone, notify_recipient, car_count, price_per_car, discount_per_car, prereg_per_car,
-          total_amount, prereg_amount, balance_amount, status, hold_expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending', now() + make_interval(secs => $18))`,
+          total_amount, prereg_amount, balance_amount, status, hold_expires_at,
+          laps_per_car, second_percent, event_day_amount, combo_percent, combo_discount, game_code_count,
+          has_bonuses, reel_ids, passenger_cars)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'pending', now() + make_interval(secs => $18),
+               $19,$20,$21,$22,$23,$24,$25,$26,$27)`,
       [
         regId,
         city.id,
@@ -150,13 +181,22 @@ export async function createPreRegistration(input: PreRegInput, origin: string):
         recipient?.phone ?? null,
         !!recipient && !!input.notifyRecipient,
         carIds.length,
-        cfg.pricePerCar,
-        discountPerCar,
+        q.pricePerCar,
+        q.discountPerCar,
         cfg.preRegPerCar,
         q.total,
         q.preReg,
-        q.balance,
+        q.second,
         holdMs / 1000,
+        q.laps,
+        cfg.secondPercent,
+        q.eventDay,
+        q.comboDiscount > 0 ? cfg.comboDiscountPercent : 0,
+        q.comboDiscount,
+        q.gameCodes === q.carCount ? null : q.gameCodes,
+        Boolean(bonus),
+        reelIds,
+        passengerCars,
       ],
     )
     for (const carId of carIds) {
@@ -226,7 +266,8 @@ function playerName(name: string | null | undefined): string {
 }
 
 /**
- * Marks a registration's held entries as paid and gives each one a COINRUSH voucher code.
+ * Marks a registration's held entries as paid and gives each one a COINRUSH voucher code
+ * (all 5 cars with the pay-for-one-car option: one code in total, game_code_count).
  * Each code is also added to game_vouchers (the table the game checks codes against), as a
  * ₹1,000 tier voucher (voucher_type '1') so scores go to the existing leaderboard.
  * Without a payment id it takes the sign-up entries; with one, only the cars that payment
@@ -245,13 +286,17 @@ export async function issueGameCodes(
     paymentId ? [regId, paymentId] : [regId],
   )
   if (!entries.rows.length) return
-  const reg = await client.query<{ buyer_name: string }>(`SELECT buyer_name FROM sf_registrations WHERE id = $1`, [regId])
+  const reg = await client.query<{ buyer_name: string; game_code_count: number | null }>(
+    `SELECT buyer_name, game_code_count FROM sf_registrations WHERE id = $1`,
+    [regId],
+  )
+  const codes = paymentId ? entries.rows.length : (reg.rows[0]?.game_code_count ?? entries.rows.length)
   const name = playerName(reg.rows[0]?.buyer_name)
   const playerId = `u_${regId.toLowerCase()}`
-  for (const e of entries.rows) {
+  for (const [i, e] of entries.rows.entries()) {
     let code: string | null = null
     // Retry on the (very unlikely) clash of a random code. ON CONFLICT keeps the transaction usable.
-    for (let attempt = 0; attempt < 5 && !code; attempt++) {
+    for (let attempt = 0; i < codes && attempt < 5 && !code; attempt++) {
       const v = newVoucherCode()
       const ins = await client.query(
         `INSERT INTO game_vouchers (code, normalized_code, user_id, player_id, player_name, order_id, voucher_type, status)
@@ -279,9 +324,15 @@ export type RegistrationView = {
   isGift: boolean
   recipientName: string | null
   cars: { id: string; name: string; gameCode: string | null }[]
+  /** How many game codes the booking gets: 1 per car, or 1 in total. */
+  gameCodeCount: number
   total: number
   preReg: number
+  /** Second payment, when the city fills. */
   balance: number
+  secondPercent: number
+  eventDay: number
+  bonuses: string[]
   status: string
   filled: number
 }
@@ -297,16 +348,36 @@ export type SettleResult = {
 /** What a balance or add-cars payment covers (sf_payments.detail). */
 export type PaymentDetail = {
   cars?: string[]
-  /** Add-cars only: the booking was already paid in full, so the new cars are paid in full too. */
+  /** Add-cars only: the second payment was already done, so the new cars' share of it is paid too. */
   full?: boolean
   /** Payment link, so an open payment can be resumed instead of paying twice. */
   url?: string
 }
 
+/** The combo and bonus columns of an sf_registrations row. */
+export function bookedBonuses(row: {
+  laps_per_car: number
+  has_bonuses: boolean
+  combo_percent: number
+  combo_discount: number
+  reel_ids: string[] | null
+  passenger_cars: string[] | null
+}): BookedBonuses {
+  return {
+    laps: row.laps_per_car,
+    hasBonuses: row.has_bonuses,
+    comboPercent: row.combo_percent,
+    comboDiscount: row.combo_discount,
+    reelIds: row.reel_ids ?? [],
+    passengerCars: row.passenger_cars ?? [],
+  }
+}
+
 async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): Promise<RegistrationView | null> {
   const r = await db.query(
     `SELECT id, city_slug, buyer_name, buyer_email, is_gift, recipient_name, total_amount, prereg_amount,
-            balance_amount, status FROM sf_registrations WHERE id = $1`,
+            balance_amount, second_percent, event_day_amount, game_code_count, laps_per_car, has_bonuses, combo_percent,
+            combo_discount, reel_ids, passenger_cars, status FROM sf_registrations WHERE id = $1`,
     [regId],
   )
   const row = r.rows[0]
@@ -334,9 +405,13 @@ async function loadRegistration(db: Pick<PoolClient, "query">, regId: string): P
       name: CARS.find((c) => c.id === e.car_slug)?.name ?? e.car_slug,
       gameCode: e.game_code,
     })),
+    gameCodeCount: row.game_code_count ?? entries.rows.length,
     total: row.total_amount,
     preReg: row.prereg_amount,
     balance: row.balance_amount,
+    secondPercent: row.second_percent,
+    eventDay: row.event_day_amount,
+    bonuses: bonusLines(bookedBonuses(row)),
     status: row.status,
     filled: filled.rows[0]?.n ?? 0,
   }
@@ -478,7 +553,7 @@ export async function settlePayment(reference: string, hint?: { paymentId?: stri
   return { state: "paid", kind, registration: view }
 }
 
-/** Second payment: the booking is paid in full and its seats are confirmed. In the settle transaction. */
+/** Second payment: the booking's seats are confirmed. In the settle transaction. */
 async function applyBalance(client: Pick<PoolClient, "query">, regId: string, detail: PaymentDetail | null) {
   const r = await client.query<{ status: string; balance_paid_at: Date | null }>(
     `SELECT status, balance_paid_at FROM sf_registrations WHERE id = $1 FOR UPDATE`,
@@ -512,7 +587,8 @@ async function applyAddedCars(client: Pick<PoolClient, "query">, regId: string, 
     price_per_car: number
     discount_per_car: number
     prereg_per_car: number
-  }>(`SELECT status, city_slug, price_per_car, discount_per_car, prereg_per_car FROM sf_registrations WHERE id = $1 FOR UPDATE`, [regId])
+    second_percent: number
+  }>(`SELECT status, city_slug, price_per_car, discount_per_car, prereg_per_car, second_percent FROM sf_registrations WHERE id = $1 FOR UPDATE`, [regId])
   const reg = r.rows[0]
   if (!reg) return
   if (reg.status !== "paid") {
@@ -542,14 +618,21 @@ async function applyAddedCars(client: Pick<PoolClient, "query">, regId: string, 
   }
   if (!applied) return
   await issueGameCodes(client, regId, detail?.full ? "confirmed" : "prereg_paid", reference)
-  const net = reg.price_per_car - reg.discount_per_car
+  const one = addedCarPrice(reg)
   await client.query(
     `UPDATE sf_registrations
         SET car_count = car_count + $2, total_amount = total_amount + $3, prereg_amount = prereg_amount + $4,
-            balance_amount = balance_amount + $5, updated_at = now()
+            balance_amount = balance_amount + $5, event_day_amount = event_day_amount + $6, updated_at = now()
       WHERE id = $1`,
-    [regId, applied, applied * net, applied * reg.prereg_per_car, applied * Math.max(0, net - reg.prereg_per_car)],
+    [regId, applied, applied * one.net, applied * one.preReg, applied * one.second, applied * one.eventDay],
   )
+}
+
+/** The three payments for one car added to a booking, at the booking's own prices. */
+export function addedCarPrice(reg: { price_per_car: number; discount_per_car: number; prereg_per_car: number; second_percent: number }) {
+  const net = reg.price_per_car - reg.discount_per_car
+  // Bookings from before the three-payment plan (0%) owe the full balance as the second payment.
+  return { net, ...splitPayments(net, reg.prereg_per_car, reg.second_percent || 100) }
 }
 
 /**
@@ -569,52 +652,39 @@ export async function sendConfirmationEmails(regId: string, opts: { resend?: boo
   const r = full.rows[0]
   const view = await loadRegistration(pool, regId)
   if (!r || !view) return false
-  const cfg = await getConfig()
   const cars = view.cars.map((c) => c.name)
-  const codes = view.cars.map((c) => `${c.name}: ${c.gameCode ?? "(issued shortly)"}`).join("\n")
+  const codes = view.cars.map((c) => c.gameCode).filter((c): c is string => Boolean(c))
   const carLine = carNames(view.cars.map((c) => c.id))
   const driver = view.isGift ? (view.recipientName ?? "your recipient") : "you"
 
-  const fullyPaid = Boolean(r.balance_paid_at)
+  const secondPaid = Boolean(r.balance_paid_at)
+  const paidSoFar = r.prereg_amount + (secondPaid ? r.balance_amount : 0)
   const discountPct = r.price_per_car > 0 ? Math.round((r.discount_per_car / r.price_per_car) * 100) : 0
+  // Added by hand with the second payment done: the template says that payment is still to come.
   const buyerBody = [
     `Hi ${r.buyer_name},`,
     "",
-    fullyPaid
-      ? `You are on the grid. We received ${inr(r.total_amount)} and your seats in ${view.cityName} are confirmed for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`
-      : `You are on the grid. We received ${inr(r.prereg_amount)} and your spot in ${view.cityName} is held for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`,
+    `You are on the grid. We received ${inr(paidSoFar)} and your seats in ${view.cityName} are confirmed for the ${carLine}${view.isGift ? `, as a gift for ${r.recipient_name}` : ""}.`,
     "",
     `Reference: ${view.id}`,
-    `Cars: ${cars.length} (${DRIVE.lapsPerCar} laps, ${KM_PER_CAR} km in each)`,
+    `Cars: ${cars.length} (${r.laps_per_car} laps, ${r.laps_per_car * DRIVE.lapKm} km in each)`,
     `Total price: ${inr(r.total_amount)} including GST${discountPct > 0 ? `, after the ${discountPct}% Early Bird Discount` : ""}`,
-    ...(fullyPaid
-      ? [`Paid: ${inr(r.total_amount)}. Nothing more to pay.`]
-      : [
-          `Paid today: ${inr(r.prereg_amount)}`,
-          `Balance: ${inr(r.balance_amount)}, due only when ${view.cityName} fills its ${cfg.entriesPerCar * CARS.length} entries. We will email you when it does.`,
-          "Nothing to pay on event day.",
-        ]),
+    ...view.bonuses,
+    `Paid: ${inr(paidSoFar)}`,
+    eventDayNote(r.event_day_amount, Boolean(r.event_day_paid_at)),
     "",
-    "Your COINRUSH game codes (1 per car):",
-    codes,
+    `Your COINRUSH game code${codes.length === 1 ? "" : "s"}:`,
+    ...(codes.length ? codes : ["(issued shortly)"]),
     "Play at https://game.turboridesupercars.com. The top 10 scorers each win an iPhone 18 Pro Max.",
     "",
-    ...(fullyPaid
-      ? []
-      : [
-          `If ${view.cityName} does not fill all its entries within ${cfg.daysToFill} days, you get a full refund, or you can move to another city.`,
-          "",
-        ]),
     `Questions? Reply to this email or WhatsApp us on +91 8951806104.`,
     "",
     "Team Turboride",
   ].join("\n")
   const info = await loadRegInfo(regId)
   const vars = info ? { ...regVars(info), entries_left: String(await entriesLeft(info.cityId)) } : {}
-  // Paid in full at sign-up (added by hand with the second payment): the default copy says the
-  // balance is still due, so these keep the full-payment wording.
   const buyerSent =
-    fullyPaid || !info
+    secondPaid || !info
       ? await sendEmail({
           to: r.buyer_email,
           subject: `You are on the grid: Speedfest ${view.cityName} (${view.id})`,
@@ -639,9 +709,10 @@ export async function sendConfirmationEmails(regId: string, opts: { resend?: boo
       `Buyer: ${r.buyer_name}, ${r.buyer_email}, +91 ${r.buyer_phone}`,
       view.isGift ? `Gift for: ${r.recipient_name}, ${r.recipient_email}, +91 ${r.recipient_phone}` : "Driving: buyer",
       `Cars: ${carLine}`,
-      fullyPaid
-        ? `Paid in full: ${inr(r.total_amount)}`
-        : `Paid today: ${inr(r.prereg_amount)} · Balance later: ${inr(r.balance_amount)} · Total: ${inr(r.total_amount)}`,
+      `Laps per car: ${r.laps_per_car}`,
+      ...view.bonuses,
+      `Paid: ${inr(paidSoFar)}${secondPaid ? "" : ` · When the city fills: ${inr(r.balance_amount)}`} · On event day: ${inr(r.event_day_amount)} · Total: ${inr(r.total_amount)}`,
+      `Game codes: ${plural(view.gameCodeCount, "code")}`,
       `Driver: ${driver}`,
       r.added_by_admin ? "Added by hand in the admin." : "",
     ]

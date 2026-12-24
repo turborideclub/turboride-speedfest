@@ -111,7 +111,7 @@ export function DriveSchedule({
       {!balancePaid && hasDates ? (
         <p className="flex items-start gap-3 rounded-lg border bg-muted p-4 leading-relaxed font-medium">
           <Lock className="mt-1 size-4 shrink-0" aria-hidden="true" />
-          Scheduling opens once your second payment is done. Pay the balance in the payment schedule above, then pick your date and session here.
+          Scheduling opens once your second payment is done. Pay it in the payment schedule above, then pick your date and session here.
         </p>
       ) : null}
 

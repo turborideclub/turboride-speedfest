@@ -25,7 +25,13 @@ export default async function HomePage() {
   const [cfg, seats, states] = await Promise.all([getConfig(), getSeatCountsSafe(), getCityStates()])
   const entriesPerCity = cfg.entriesPerCar * CARS.length
   const rows = rankCities(seats)
-  const price = { pricePerCar: cfg.pricePerCar, discountPercent: cfg.discountPercent, preRegPerCar: cfg.preRegPerCar }
+  const price = {
+    pricePerCar: cfg.pricePerCar,
+    discountPercent: cfg.discountPercent,
+    preRegPerCar: cfg.preRegPerCar,
+    secondPercent: cfg.secondPercent,
+    comboDiscountPercent: cfg.comboDiscountPercent,
+  }
 
   return (
     <>
@@ -54,6 +60,7 @@ export default async function HomePage() {
           entriesPerCity={entriesPerCity}
           preRegPerCar={cfg.preRegPerCar}
           discountPercent={cfg.discountPercent}
+          secondPercent={cfg.secondPercent}
           paused={cfg.bookingsPaused}
         />
         <FaqSection items={buildFaq({ ...price, entriesPerCar: cfg.entriesPerCar, daysToFill: cfg.daysToFill }, CARS.length)} />

@@ -6,7 +6,8 @@ import { CARS, carNames, getCar, getCity } from "../catalog"
 import { getCityStates, getConfig } from "../config"
 import { sendDriveBookedEmail } from "../member-emails"
 import { razorpayCreateLink } from "../razorpay"
-import { cleanPhone, PHONE_RE, randomCode, type PaymentDetail } from "../registrations"
+import { bonusLines } from "../bonuses"
+import { addedCarPrice, bookedBonuses, cleanPhone, PHONE_RE, randomCode, type PaymentDetail } from "../registrations"
 import { formatTime, sessionsFor } from "../schedule"
 import { SEAT_TAKEN_SQL, getSeatCounts, rankCities } from "../seats"
 import { getSharedSettings } from "../site-settings"
@@ -47,9 +48,20 @@ export type MemberBooking = {
   preRegPerCar: number
   total: number
   preRegAmount: number
+  /** Second payment, when the city fills. */
   balanceAmount: number
+  secondPercent: number
+  eventDayAmount: number
   preRegPaidOn: string | null
   balancePaidOn: string | null
+  eventDayPaidOn: string | null
+  lapsPerCar: number
+  comboPercent: number
+  comboDiscount: number
+  bonuses: string[]
+  gameCodeCount: number
+  /** What adding one car costs now, on event day and in total. */
+  addCar: { today: number; second: number; eventDay: number }
   openPayment: OpenPayment | null
 }
 
@@ -97,6 +109,16 @@ type RegRow = {
   paid_at: Date | null
   balance_paid_at: Date | null
   refund_amount: number | null
+  second_percent: number
+  event_day_amount: number
+  event_day_paid_at: Date | null
+  laps_per_car: number
+  has_bonuses: boolean
+  combo_percent: number
+  combo_discount: number
+  reel_ids: string[] | null
+  passenger_cars: string[] | null
+  game_code_count: number | null
 }
 
 const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null)
@@ -118,7 +140,9 @@ async function openPaymentFor(db: Pick<PoolClient, "query">, regId: string, hold
 export async function getMemberView(email: string, regId?: string | null): Promise<MemberView> {
   const regs = await pool.query<RegRow>(
     `SELECT id, city_slug, buyer_name, buyer_email, buyer_phone, is_gift, recipient_name, status, car_count, price_per_car,
-            discount_per_car, prereg_per_car, total_amount, prereg_amount, balance_amount, paid_at, balance_paid_at, refund_amount
+            discount_per_car, prereg_per_car, total_amount, prereg_amount, balance_amount, paid_at, balance_paid_at, refund_amount,
+            second_percent, event_day_amount, event_day_paid_at, laps_per_car, has_bonuses, combo_percent, combo_discount,
+            reel_ids, passenger_cars, game_code_count
        FROM sf_registrations WHERE lower(buyer_email) = $1 AND status IN ('paid', 'refunded')
       ORDER BY (status = 'paid') DESC, paid_at DESC NULLS LAST`,
     [email],
@@ -185,6 +209,7 @@ export async function getMemberView(email: string, regId?: string | null): Promi
   const capacity = cfg.entriesPerCar + cfg.bufferPerCar
   let addClosedReason: string | null = null
   if (refunded) addClosedReason = "This booking was refunded."
+  else if (reg.event_day_paid_at) addClosedReason = "Your booking is paid in full, so cars can no longer be added here."
   else if (cfg.bookingsPaused) addClosedReason = "Adding cars is paused right now."
   else if (!state?.preregOpen) addClosedReason = `Adding cars in ${cityName} is paused right now.`
   const addable = addClosedReason
@@ -198,8 +223,9 @@ export async function getMemberView(email: string, regId?: string | null): Promi
   else if (reg.balance_paid_at) balanceReason = null
   else if (reg.balance_amount <= 0) balanceReason = "Nothing left to pay."
   else if (!state?.secondOpen) balanceReason = `Second payments in ${cityName} are paused right now. We will email you when they open.`
-  else if (open?.kind === "addon") balanceReason = "Finish adding your cars first, then pay the balance."
+  else if (open?.kind === "addon") balanceReason = "Finish adding your cars first, then make the second payment."
 
+  const one = addedCarPrice(reg)
   const schedule = schedules[reg.city_slug]
   const mine: DriveSlot[] = []
   const taken: DriveSlot[] = []
@@ -229,8 +255,19 @@ export async function getMemberView(email: string, regId?: string | null): Promi
       total: reg.total_amount,
       preRegAmount: reg.prereg_amount,
       balanceAmount: reg.balance_amount,
+      secondPercent: reg.second_percent,
+      eventDayAmount: reg.event_day_amount,
       preRegPaidOn: iso(reg.paid_at),
       balancePaidOn: iso(reg.balance_paid_at),
+      eventDayPaidOn: iso(reg.event_day_paid_at),
+      lapsPerCar: reg.laps_per_car,
+      comboPercent: reg.combo_percent,
+      comboDiscount: reg.combo_discount,
+      bonuses: bonusLines(bookedBonuses(reg)),
+      gameCodeCount: reg.game_code_count ?? cars.length,
+      addCar: reg.balance_paid_at
+        ? { today: one.preReg + one.second, second: 0, eventDay: one.eventDay }
+        : { today: one.preReg, second: one.second, eventDay: one.eventDay },
       openPayment: open,
     },
     city: {
@@ -328,7 +365,7 @@ async function paidSeatsTaken(client: PoolClient, cityId: string, exceptReg: str
   return new Map(r.rows.map((x) => [x.car_slug, x.n]))
 }
 
-/** Starts the second payment (the balance). Before the city fills this is the optional pre-pay. */
+/** Starts the second payment. Before the city fills this is the optional pre-pay. */
 export async function startBalancePayment(email: string, regId: string, origin: string): Promise<StartResult> {
   const ready = await paymentsReady()
   if (!ready.ok) return ready
@@ -365,7 +402,7 @@ export async function startBalancePayment(email: string, regId: string, origin: 
     }
     if (open?.kind === "addon") {
       await client.query("ROLLBACK")
-      return { ok: false, error: "Finish adding your cars first, then pay the balance." }
+      return { ok: false, error: "Finish adding your cars first, then make the second payment." }
     }
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sf_paid:${reg.city_slug}`])
     const entries = await client.query<{ car_slug: string }>(
@@ -426,7 +463,7 @@ export async function startAddCars(email: string, regId: string, carIdsRaw: stri
   const ref = `SFP-${Date.now().toString(36).toUpperCase()}-${randomCode(4)}`
   let reg: RegRow | null = null
   let amount = 0
-  let paidInFull = false
+  let secondPaid = false
   const client = await pool.connect()
   try {
     await client.query("BEGIN")
@@ -434,6 +471,10 @@ export async function startAddCars(email: string, regId: string, carIdsRaw: stri
     if (!reg || reg.status !== "paid") {
       await client.query("ROLLBACK")
       return { ok: false, error: "We could not find that booking." }
+    }
+    if (reg.event_day_paid_at) {
+      await client.query("ROLLBACK")
+      return { ok: false, error: "Your booking is paid in full, so cars can no longer be added here." }
     }
     const city = getCity(reg.city_slug)
     const cityName = city?.name ?? reg.city_slug
@@ -497,9 +538,9 @@ export async function startAddCars(email: string, regId: string, carIdsRaw: stri
       return { ok: false, error: `${carNames(full)} ${full.length === 1 ? "is" : "are"} sold out in ${cityName}.` }
     }
 
-    // Already paid in full: the new cars are paid in full now too, within the paid seats.
-    paidInFull = Boolean(reg.balance_paid_at)
-    if (paidInFull) {
+    // Second payment already done: the new cars' second payment is due now too, within the paid seats.
+    secondPaid = Boolean(reg.balance_paid_at)
+    if (secondPaid) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sf_paid:${reg.city_slug}`])
       const paidTaken = await paidSeatsTaken(client, reg.city_slug, reg.id, cfg.holdMinutes)
       const noSeat = carIds.filter((c) => (paidTaken.get(c) ?? 0) >= cfg.paidSeatsPerCar)
@@ -508,13 +549,13 @@ export async function startAddCars(email: string, regId: string, carIdsRaw: stri
         return { ok: false, error: `All paid seats for the ${carNames(noSeat)} in ${cityName} are taken.` }
       }
     }
-    const net = reg.price_per_car - reg.discount_per_car
-    amount = carIds.length * (paidInFull ? net : Math.min(net, reg.prereg_per_car))
+    const one = addedCarPrice(reg)
+    amount = carIds.length * (secondPaid ? one.preReg + one.second : one.preReg)
 
     await client.query(
       `INSERT INTO sf_payments (id, registration_id, kind, amount, gateway, status, detail)
        VALUES ($1, $2, 'addon', $3, $4, 'created', $5)`,
-      [ref, reg.id, amount, ready.simulate ? "simulation" : "razorpay", JSON.stringify({ cars: carIds, full: paidInFull })],
+      [ref, reg.id, amount, ready.simulate ? "simulation" : "razorpay", JSON.stringify({ cars: carIds, full: secondPaid })],
     )
     for (const car of carIds) {
       await client.query(
@@ -536,7 +577,7 @@ export async function startAddCars(email: string, regId: string, carIdsRaw: stri
   const link = await makeLink(
     ref,
     amount,
-    `Speedfest ${cityName}: add ${carIds.length} car${carIds.length === 1 ? "" : "s"} to ${reg.id}${paidInFull ? " (paid in full)" : ""}`,
+    `Speedfest ${cityName}: add ${carIds.length} car${carIds.length === 1 ? "" : "s"} to ${reg.id}${secondPaid ? " (first and second payment)" : ""}`,
     { name: reg.buyer_name, email: reg.buyer_email, phone: reg.buyer_phone },
     cfg.holdMinutes,
     origin,

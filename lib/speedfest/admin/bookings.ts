@@ -1,11 +1,14 @@
 import "server-only"
 import { pool } from "@/lib/db"
+import { bonusLines } from "../bonuses"
 import { CARS, CITIES, carNames, getCity, inr } from "../catalog"
 import { getConfig, quote } from "../config"
 import { sendEmail } from "../email"
 import { checkCityFull, loadRegInfo, regVars } from "../emails/automations"
 import { sendTemplate } from "../emails/send"
+import { comboPackage } from "../pricing"
 import {
+  bookedBonuses,
   cleanPhone,
   issueGameCodes,
   randomCode,
@@ -19,7 +22,7 @@ import { logAdmin, type Admin } from "./auth"
  * How a booking shows in the admin:
  * - prereg: first payment done, city not full yet
  * - balance_due: first payment done, city full, second payment not done
- * - confirmed: second payment done (seat confirmed)
+ * - confirmed: second payment done (seat confirmed). The rest is paid on event day.
  * - refunded
  * - unpaid: the buyer started but never paid (abandoned, failed or cancelled)
  */
@@ -122,6 +125,8 @@ export type BookingRow = {
   recipientName: string | null
   paid: number
   total: number
+  /** Still due on event day (0 once the admin marks it paid). */
+  eventDayDue: number
   status: BookingStatus
   bookedOn: string
   addedByAdmin: boolean
@@ -131,6 +136,7 @@ export type BookingRow = {
 const LIST_SELECT = `
   SELECT r.id, r.buyer_name, r.buyer_email, r.buyer_phone, r.city_slug, r.is_gift, r.recipient_name,
          r.total_amount, coalesce(r.paid_at, r.created_at) AS booked_on, r.added_by_admin,
+         CASE WHEN r.event_day_paid_at IS NULL THEN r.event_day_amount ELSE 0 END AS event_day_due,
          (${STATUS_SQL}) AS view_status,
          coalesce((SELECT sum(p.amount_paid)::int FROM sf_payments p WHERE p.registration_id = r.id AND p.status = 'paid'), 0) AS paid,
          coalesce((SELECT array_agg(e.car_slug ORDER BY e.id) FROM sf_entries e WHERE e.registration_id = r.id
@@ -147,6 +153,7 @@ type ListRow = {
   is_gift: boolean
   recipient_name: string | null
   total_amount: number
+  event_day_due: number
   booked_on: Date
   added_by_admin: boolean
   view_status: BookingStatus
@@ -168,6 +175,7 @@ function toRow(r: ListRow): BookingRow {
     recipientName: r.recipient_name,
     paid: r.paid,
     total: r.total_amount,
+    eventDayDue: r.event_day_due,
     status: r.view_status,
     bookedOn: new Date(r.booked_on).toISOString(),
     addedByAdmin: r.added_by_admin,
@@ -218,9 +226,17 @@ export type BookingDetail = BookingRow & {
   discountPerCar: number
   preRegPerCar: number
   preRegAmount: number
+  /** Second payment, when the city fills. */
   balanceAmount: number
+  secondPercent: number
+  eventDayAmount: number
   preRegPaidOn: string | null
   balancePaidOn: string | null
+  eventDayPaidOn: string | null
+  lapsPerCar: number
+  comboDiscount: number
+  bonuses: string[]
+  gameCodeCount: number
   refundedOn: string | null
   refundAmount: number | null
   movedFrom: string | null
@@ -296,8 +312,15 @@ export async function getBooking(id: string): Promise<BookingDetail | null> {
     preRegPerCar: x.prereg_per_car,
     preRegAmount: x.prereg_amount,
     balanceAmount: x.balance_amount,
+    secondPercent: x.second_percent,
+    eventDayAmount: x.event_day_amount,
+    lapsPerCar: x.laps_per_car,
+    comboDiscount: x.combo_discount,
+    bonuses: bonusLines(bookedBonuses(x)),
+    gameCodeCount: x.game_code_count ?? x.car_count,
     preRegPaidOn: iso(x.paid_at),
     balancePaidOn: iso(x.balance_paid_at),
+    eventDayPaidOn: iso(x.event_day_paid_at),
     refundedOn: iso(x.refunded_at),
     refundAmount: x.refund_amount ?? null,
     movedFrom: x.moved_from ?? null,
@@ -374,6 +397,60 @@ export async function markRefunded(admin: Admin, id: string, emailBuyer: boolean
     }
   }
   return { ok: true, message: `Marked as refunded (${inr(amount)}). The entries are free again.` }
+}
+
+/**
+ * Event day: the driver paid the balance at the venue by UPI. Records it as a payment, so the
+ * dashboard totals and any refund include it.
+ */
+export async function markEventDayPaid(admin: Admin, id: string, referenceRaw: string): Promise<ActionResult> {
+  const reference = referenceRaw.trim()
+  if (reference.length > 80) return { ok: false, error: "Keep the UPI reference under 80 characters." }
+  const client = await pool.connect()
+  let amount = 0
+  try {
+    await client.query("BEGIN")
+    const r = await client.query<{ status: string; balance_paid_at: Date | null; event_day_amount: number; event_day_paid_at: Date | null }>(
+      `SELECT status, balance_paid_at, event_day_amount, event_day_paid_at FROM sf_registrations WHERE id = $1 FOR UPDATE`,
+      [id],
+    )
+    const row = r.rows[0]
+    let error = ""
+    if (!row) error = "Booking not found."
+    else if (row.status !== "paid") error = "Only paid bookings have an event-day balance."
+    else if (row.event_day_paid_at) error = "The event-day balance is already marked as paid."
+    else if (!row.balance_paid_at) error = "The second payment is not done yet, so the seat is not confirmed."
+    else if (row.event_day_amount <= 0) error = "This booking has nothing left to pay."
+    if (error) {
+      await client.query("ROLLBACK")
+      return { ok: false, error }
+    }
+    amount = row.event_day_amount
+    // An add-cars payment still open would change the balance after this.
+    const open = await client.query(
+      `SELECT 1 FROM sf_entries WHERE registration_id = $1 AND status = 'held' AND hold_expires_at > now()`,
+      [id],
+    )
+    if (open.rowCount) {
+      await client.query("ROLLBACK")
+      return { ok: false, error: "The driver is adding a car right now. Try again once that payment is finished." }
+    }
+    await client.query(`UPDATE sf_registrations SET event_day_paid_at = now(), updated_at = now() WHERE id = $1`, [id])
+    await client.query(
+      `INSERT INTO sf_payments (id, registration_id, kind, amount, gateway, gateway_payment_id, status, amount_paid, paid_at)
+       VALUES ($1, $2, 'event_day', $3, 'manual', $4, 'paid', $3, now())`,
+      [`SFM-${Date.now().toString(36).toUpperCase()}-${randomCode(4)}`, id, amount, reference || null],
+    )
+    await client.query("COMMIT")
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {})
+    console.error("[speedfest] markEventDayPaid failed:", err)
+    return { ok: false, error: "Could not mark the balance as paid. Please try again." }
+  } finally {
+    client.release()
+  }
+  await logAdmin(admin.email, "event_day_paid", id, { amount, reference })
+  return { ok: true, message: `Marked the event-day balance (${inr(amount)}) as paid. This booking is paid in full.` }
 }
 
 /** Moves a paid booking to another city, if every one of its cars has an entry left there. */
@@ -457,6 +534,8 @@ export type ManualBookingInput = {
   cars: string[]
   payment: "prereg" | "full"
   reference: string
+  /** All 5 cars only. */
+  combo?: { laps: number; coupon: boolean; payForOne: boolean }
 }
 
 /**
@@ -479,8 +558,9 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
   if (dup.rows[0]) return { ok: false, error: `That payment reference is already on booking ${dup.rows[0].registration_id}.` }
 
   const cfg = await getConfig()
-  const q = quote(carIds.length, cfg)
-  const discountPerCar = Math.round((cfg.pricePerCar * cfg.discountPercent) / 100)
+  const combo = carIds.length === CARS.length ? input.combo : undefined
+  if (combo && !comboPackage(combo.laps)) return { ok: false, error: "Choose the laps per car." }
+  const q = quote(carIds.length, cfg, { laps: combo?.laps, combo: combo?.coupon, payForOne: combo?.payForOne })
   const capacity = cfg.entriesPerCar + cfg.bufferPerCar
   const regId = `SF-${randomCode(6)}`
   const stamp = Date.now().toString(36).toUpperCase()
@@ -503,8 +583,9 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
     await client.query(
       `INSERT INTO sf_registrations
          (id, city_slug, buyer_name, buyer_email, buyer_phone, car_count, price_per_car, discount_per_car, prereg_per_car,
-          total_amount, prereg_amount, balance_amount, status, hold_expires_at, paid_at, balance_paid_at, added_by_admin, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'paid', now(), now(), $13, true, $14)`,
+          total_amount, prereg_amount, balance_amount, status, hold_expires_at, paid_at, balance_paid_at, added_by_admin, source,
+          laps_per_car, second_percent, event_day_amount, combo_percent, combo_discount, game_code_count)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'paid', now(), now(), $13, true, $14, $15,$16,$17,$18,$19,$20)`,
       [
         regId,
         city.id,
@@ -512,14 +593,20 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
         person.email,
         person.phone,
         carIds.length,
-        cfg.pricePerCar,
-        discountPerCar,
+        q.pricePerCar,
+        q.discountPerCar,
         cfg.preRegPerCar,
         q.total,
         q.preReg,
-        q.balance,
+        q.second,
         payment === "full" ? new Date() : null,
         JSON.stringify({ manual: true, by: admin.email, reference, payment }),
+        q.laps,
+        cfg.secondPercent,
+        q.eventDay,
+        q.comboDiscount > 0 ? cfg.comboDiscountPercent : 0,
+        q.comboDiscount,
+        q.gameCodes === q.carCount ? null : q.gameCodes,
       ],
     )
     for (const car of carIds) {
@@ -535,11 +622,11 @@ export async function addManualBooking(admin: Admin, input: ManualBookingInput):
        VALUES ($1, $2, 'prereg', $3, 'manual', $4, 'paid', $3, now())`,
       [`SFM-${stamp}-${randomCode(4)}`, regId, q.preReg, reference],
     )
-    if (payment === "full" && q.balance > 0) {
+    if (payment === "full" && q.second > 0) {
       await client.query(
         `INSERT INTO sf_payments (id, registration_id, kind, amount, gateway, gateway_payment_id, status, amount_paid, paid_at)
          VALUES ($1, $2, 'balance', $3, 'manual', $4, 'paid', $3, now())`,
-        [`SFM-${stamp}-${randomCode(4)}`, regId, q.balance, reference],
+        [`SFM-${stamp}-${randomCode(4)}`, regId, q.second, reference],
       )
     }
     await client.query("COMMIT")

@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
     status: (status in STATUS_LABEL ? status : "") as BookingStatus | "",
     added: sp.get("added") === "with" ? "with" : "",
   })
-  const header = ["Booking", "Booked on (IST)", "Driver", "Email", "Mobile", "City", "Cars", "Car count", "Booked for", "Paid (Rs)", "Total (Rs)", "Status", "Game codes", "Added by hand"]
+  const header = ["Booking", "Booked on (IST)", "Driver", "Email", "Mobile", "City", "Cars", "Car count", "Booked for", "Paid (Rs)", "Total (Rs)", "Due on event day (Rs)", "Status", "Game codes", "Added by hand"]
   const lines = [header.map(cell).join(",")]
   for (const r of rows) {
     lines.push(
@@ -49,6 +49,7 @@ export async function GET(req: NextRequest) {
         r.isGift ? `Gift for ${r.recipientName ?? ""}` : "Self",
         r.paid,
         r.total,
+        r.eventDayDue,
         STATUS_LABEL[r.status],
         r.gameCodes.join(" "),
         r.addedByAdmin ? "Yes" : "",

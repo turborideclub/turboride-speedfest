@@ -27,6 +27,10 @@ export type SpeedfestConfig = {
   discountPercent: number
   /** Paid today per car to pre-register (rupees, incl. GST). */
   preRegPerCar: number
+  /** Second payment, due when the city fills: percent of the discounted total. The rest is due on event day. */
+  secondPercent: number
+  /** Supercar Combo Discount: extra percent off all 5 cars with the timed coupon. 0 turns it off. */
+  comboDiscountPercent: number
   gstPercent: number
   /** Minutes a seat stays held while the buyer pays. */
   holdMinutes: number
@@ -43,6 +47,8 @@ export const DEFAULT_CONFIG: SpeedfestConfig = {
   pricePerCar: 25000,
   discountPercent: 20,
   preRegPerCar: 1000,
+  secondPercent: 20,
+  comboDiscountPercent: 25,
   gstPercent: 18,
   holdMinutes: 30,
 }

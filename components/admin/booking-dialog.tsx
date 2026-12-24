@@ -2,8 +2,8 @@
 
 import { Loader2 } from "lucide-react"
 import { useCallback, useEffect, useState, useTransition } from "react"
-import { getBookingAction, moveAction, refundAction, resendAction } from "@/app/admin/actions"
-import { btn, LABEL } from "@/components/ui/btn"
+import { eventDayPaidAction, getBookingAction, moveAction, refundAction, resendAction } from "@/app/admin/actions"
+import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import type { BookingDetail, BookingStatus } from "@/lib/speedfest/admin/bookings"
 import { fmtDate, fmtDateTime, fmtEventDate } from "@/lib/speedfest/admin/format"
 import { CARS, CITIES, carNames, inr } from "@/lib/speedfest/catalog"
@@ -18,6 +18,7 @@ const ACTION_LABEL: Record<string, string> = {
   move: "Moved city",
   resend_confirmation: "Confirmation email resent",
   manual_booking: "Added by hand",
+  event_day_paid: "Marked the event-day balance as paid",
 }
 
 export function BookingDialog({
@@ -35,6 +36,8 @@ export function BookingDialog({
   const [moveTo, setMoveTo] = useState("")
   const [confirmRefund, setConfirmRefund] = useState(false)
   const [emailBuyer, setEmailBuyer] = useState(true)
+  const [confirmBalance, setConfirmBalance] = useState(false)
+  const [upiRef, setUpiRef] = useState("")
   const [pending, start] = useTransition()
 
   const load = useCallback(async (bookingId: string) => {
@@ -56,6 +59,8 @@ export function BookingDialog({
     setMoveTo("")
     setConfirmRefund(false)
     setEmailBuyer(true)
+    setConfirmBalance(false)
+    setUpiRef("")
     if (id) void load(id)
   }, [id, load])
 
@@ -68,6 +73,7 @@ export function BookingDialog({
           // Reload first, so the message and the new state show together.
           await load(id)
           setConfirmRefund(false)
+          setConfirmBalance(false)
           setMoveTo("")
         }
         setMsg(r.ok ? { tone: "ok", text: r.message ?? "Done." } : { tone: "error", text: r.error ?? "Something went wrong." })
@@ -78,9 +84,11 @@ export function BookingDialog({
 
   const paidPre = b?.payments.find((p) => p.kind === "prereg" && p.status === "paid")
   const paidBalance = b?.payments.find((p) => p.kind === "balance" && p.status === "paid")
+  const paidEventDay = b?.payments.find((p) => p.kind === "event_day" && p.status === "paid")
   const paidAddons = b?.payments.filter((p) => p.kind === "addon" && p.status === "paid") ?? []
   // The first payment row shows the sign-up payment; cars added later have their own rows.
   const preAmount = paidPre?.amount ?? b?.preRegAmount ?? 0
+  const forOneCar = b ? b.carCount > 1 && b.gameCodeCount === 1 : false
   const preCars = b && b.preRegPerCar > 0 ? Math.round(preAmount / b.preRegPerCar) : (b?.carCount ?? 0)
   const entriesLeft = b ? Math.max(0, b.entriesPerCity - b.cityFilled) : 0
   const isPaid = b && (b.status === "prereg" || b.status === "balance_due" || b.status === "confirmed")
@@ -116,7 +124,7 @@ export function BookingDialog({
             </Field>
             {b.movedFrom ? <Field label="Moved from">{cityName(b.movedFrom)}</Field> : null}
             <div className="sm:col-span-2">
-              <Field label={`Game voucher codes (1 per car)`}>{b.gameCodes.length ? b.gameCodes.join(", ") : "Issued once paid"}</Field>
+              <Field label={`Game voucher codes (${forOneCar ? "1 in total" : "1 per car"})`}>{b.gameCodes.length ? b.gameCodes.join(", ") : "Issued once paid"}</Field>
             </div>
           </dl>
 
@@ -130,9 +138,17 @@ export function BookingDialog({
               ))}
             </div>
             <p className="text-sm text-muted-foreground">
-              {b.carCount} car{b.carCount === 1 ? "" : "s"} × {inr(b.pricePerCar)}
-              {discountPct > 0 ? `, less the ${discountPct}% Early Bird Discount` : ""}: {inr(b.total)} including GST.
+              {b.carCount} car{b.carCount === 1 ? "" : "s"} ({b.lapsPerCar} laps each) × {inr(b.pricePerCar)}
+              {discountPct > 0 ? `, less the ${discountPct}% Early Bird Discount` : ""}
+              {b.comboDiscount > 0 ? ` and the Supercar Combo Discount` : ""}: {inr(b.total)} including GST.
             </p>
+            {b.bonuses.length ? (
+              <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
+                {b.bonuses.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-2">
@@ -145,11 +161,11 @@ export function BookingDialog({
                 note={
                   b.status === "unpaid"
                     ? "The buyer started but did not finish paying. No entries are held."
-                    : `${preCars} car${preCars === 1 ? "" : "s"} × ${inr(b.preRegPerCar)}.${b.preRegPaidOn ? ` Paid on ${fmtDate(b.preRegPaidOn)}.` : ""}${paidPre?.gatewayPaymentId ? ` Ref ${paidPre.gatewayPaymentId}${paidPre.gateway === "manual" ? " (added by hand)" : ""}.` : ""}`
+                    : `${forOneCar ? `Chose to pay ${inr(preAmount)} today` : `${preCars} car${preCars === 1 ? "" : "s"} × ${inr(b.preRegPerCar)}`}.${b.preRegPaidOn ? ` Paid on ${fmtDate(b.preRegPaidOn)}.` : ""}${paidPre?.gatewayPaymentId ? ` Ref ${paidPre.gatewayPaymentId}${paidPre.gateway === "manual" ? " (added by hand)" : ""}.` : ""}`
                 }
               />
               <PayRow
-                title="Second payment (balance)"
+                title={b.secondPercent ? `Second payment (${b.secondPercent}%)` : "Second payment (balance)"}
                 badge={
                   b.balancePaidOn ? (
                     <Pill>Paid</Pill>
@@ -168,6 +184,18 @@ export function BookingDialog({
                       : `Due when ${b.cityName} fills its ${b.entriesPerCity} entries. ${entriesLeft} to go.`
                 }
               />
+              {b.eventDayAmount > 0 ? (
+                <PayRow
+                  title="Event-day balance"
+                  badge={b.eventDayPaidOn ? <Pill>Paid</Pill> : <Pill tone="outline">Upcoming</Pill>}
+                  amount={b.eventDayAmount}
+                  note={
+                    b.eventDayPaidOn
+                      ? `Marked as paid on ${fmtDate(b.eventDayPaidOn)}.${paidEventDay?.gatewayPaymentId ? ` UPI ref ${paidEventDay.gatewayPaymentId}.` : ""}`
+                      : "Paid at the venue by UPI."
+                  }
+                />
+              ) : null}
               {paidAddons.map((p) => (
                 <PayRow
                   key={p.id}
@@ -187,6 +215,33 @@ export function BookingDialog({
               ) : null}
             </div>
           </div>
+
+          {b.status === "confirmed" && b.eventDayAmount > 0 && !b.eventDayPaidOn ? (
+            confirmBalance ? (
+              <div className="flex flex-col gap-3 rounded-lg border border-primary/40 bg-band-primary/40 p-4">
+                <p className="font-semibold">Mark the {inr(b.eventDayAmount)} balance as paid?</p>
+                <p className="text-sm leading-relaxed">Check that the UPI payment has arrived first. It cannot be undone.</p>
+                <div className="flex flex-col gap-2">
+                  <label htmlFor="upi-ref" className={LABEL}>
+                    UPI reference (optional)
+                  </label>
+                  <input id="upi-ref" className={INPUT} maxLength={80} autoComplete="off" value={upiRef} onChange={(e) => setUpiRef(e.target.value)} />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={pending} onClick={() => run(() => eventDayPaidAction(b.id, upiRef))} className={btn("primary", "h-10 px-4")}>
+                    Yes, mark as paid
+                  </button>
+                  <button type="button" onClick={() => setConfirmBalance(false)} className={btn("outline", "h-10 px-4")}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" disabled={pending} onClick={() => setConfirmBalance(true)} className={btn("primary", "h-10 self-start px-4")}>
+                Mark balance as paid
+              </button>
+            )
+          ) : null}
 
           {isPaid ? (
             <div className="flex flex-col gap-2">

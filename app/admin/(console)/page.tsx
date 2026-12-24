@@ -30,11 +30,11 @@ export default async function DashboardPage() {
           <KpiLink href="/admin/bookings">View bookings</KpiLink>
         </Kpi>
         <Kpi label="Collected so far" value={inr(d.collected)}>
-          Pre-registrations ({inr(d.preRegPerCar)} per car entry) and second payments
+          Pre-registrations ({inr(d.preRegPerCar)} per car entry), second payments and event-day balances
           {d.refunds ? `, after ${d.refunds} refund${d.refunds === 1 ? "" : "s"}` : ""}.
         </Kpi>
         <Kpi label="Balance still to come" value={inr(d.balanceToCome)}>
-          {inr(d.balancePerCar)} per car entry, due as each city fills.
+          {inr(d.secondPerCar)} per car when a city fills and {inr(d.eventDayPerCar)} on event day.
         </Kpi>
         <Kpi label="Leading city" value={hasLeader ? leader.name : "None yet"}>
           {hasLeader

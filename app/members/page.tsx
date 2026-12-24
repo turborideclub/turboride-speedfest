@@ -10,7 +10,8 @@ import { MemberHeader } from "@/components/members/member-header"
 import { PayBalance } from "@/components/members/pay-balance"
 import { VoucherCode } from "@/components/members/voucher-codes"
 import { btn } from "@/components/ui/btn"
-import { CARS, CITIES, CONTACT, DRIVE, KM_PER_CAR, carNames, carsLabel, inr, inrK } from "@/lib/speedfest/catalog"
+import { COMBO_NAME } from "@/lib/speedfest/bonuses"
+import { CARS, CITIES, CONTACT, DRIVE, carNames, carsLabel, inr } from "@/lib/speedfest/catalog"
 import { getConfig } from "@/lib/speedfest/config"
 import { getMemberApplication } from "@/lib/speedfest/franchise"
 import { getMemberEmail } from "@/lib/speedfest/members/auth"
@@ -100,6 +101,8 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
 
   const firstName = b.buyerName.split(" ")[0]
   const balancePaid = Boolean(b.balancePaidOn)
+  // All 5 cars with the smaller first payment: one game code for the whole booking.
+  const oneCode = b.gameCodeCount < b.cars.length
   const toGo = Math.max(0, view.entriesPerCity - view.city.filled)
   const discountPct = b.pricePerCar > 0 ? Math.round((b.discountPerCar / b.pricePerCar) * 100) : 0
   const n = b.cars.length
@@ -215,7 +218,7 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
                 <div className={CARD}>
                   <h3 className={H3}>Your voucher codes</h3>
                   <ul className="flex flex-col gap-3">
-                    {b.cars.map((c, i) =>
+                    {(oneCode ? b.cars.filter((c) => c.gameCode) : b.cars).map((c, i) =>
                       c.gameCode ? (
                         <VoucherCode key={c.id} index={i} code={c.gameCode} />
                       ) : (
@@ -224,8 +227,13 @@ export default async function MembersPage({ searchParams }: { searchParams: SP }
                         </li>
                       ),
                     )}
+                    {oneCode && !b.cars.some((c) => c.gameCode) ? (
+                      <li className="rounded-lg border px-4 py-3 text-muted-foreground">Your code is on its way.</li>
+                    ) : null}
                   </ul>
-                  <p className="text-sm text-muted-foreground">You get 1 voucher code for each car you register.</p>
+                  <p className="text-sm text-muted-foreground">
+                    {oneCode ? "You get 1 voucher code with this booking." : "You get 1 voucher code for each car you register."}
+                  </p>
                   <div className="flex flex-col gap-3">
                     <h4 className={H4}>How to play</h4>
                     <ol className="flex flex-col gap-2">
@@ -336,7 +344,7 @@ function BookingSummary({ view, discountPct }: { view: MemberView; discountPct: 
               <div className="flex min-w-0 flex-col">
                 <p className="font-medium">{c.name}</p>
                 <p className="text-sm text-muted-foreground">
-                  {DRIVE.lapsPerCar} laps · {KM_PER_CAR} km
+                  {b.lapsPerCar} laps · {b.lapsPerCar * DRIVE.lapKm} km
                 </p>
               </div>
             </li>
@@ -351,8 +359,8 @@ function BookingSummary({ view, discountPct }: { view: MemberView; discountPct: 
               closedReason={view.addClosedReason}
               pricePerCar={b.pricePerCar}
               discountPerCar={b.discountPerCar}
-              preRegPerCar={b.preRegPerCar}
-              paidInFull={Boolean(b.balancePaidOn)}
+              addCar={b.addCar}
+              secondPaid={Boolean(b.balancePaidOn)}
               entriesPerCar={view.entriesPerCar}
               entriesPerCity={view.entriesPerCity}
               gstPercent={view.gstPercent}
@@ -366,9 +374,9 @@ function BookingSummary({ view, discountPct }: { view: MemberView; discountPct: 
         <h4 className={H4}>What is included</h4>
         <ul className="flex flex-col gap-2">
           {[
-            `${DRIVE.lapsPerCar} laps in each of your ${carsLabel(n)} (${n * KM_PER_CAR} km)`,
+            `${b.lapsPerCar} laps in ${n === 1 ? "your car" : `each of your ${carsLabel(n)}`} (${n * b.lapsPerCar * DRIVE.lapKm} km)`,
             "Free photoshoot",
-            `${n} COINRUSH game code${n === 1 ? "" : "s"} (1 per car)`,
+            b.gameCodeCount < n ? "1 COINRUSH game code" : `${n} COINRUSH game code${n === 1 ? "" : "s"} (1 per car)`,
           ].map((t) => (
             <li key={t} className="flex items-start gap-3">
               <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -377,15 +385,31 @@ function BookingSummary({ view, discountPct }: { view: MemberView; discountPct: 
           ))}
         </ul>
       </div>
+      {b.bonuses.length ? (
+        <>
+          <Separator />
+          <div className="flex flex-col gap-3">
+            <h4 className={H4}>Your bonuses</h4>
+            <ul className="flex flex-col gap-2">
+              {b.bonuses.map((t) => (
+                <li key={t} className="flex items-start gap-3">
+                  <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
+                  {t}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
+      ) : null}
       <Separator />
       <div className="flex flex-col gap-3">
         <h4 className={H4}>Your price</h4>
         <dl className="flex flex-col gap-3">
           <div className="flex items-baseline justify-between gap-4">
             <dt className="text-muted-foreground">
-              Speedfest drive{" "}
+              Original price{" "}
               <span className="whitespace-nowrap">
-                ({carsLabel(n)} × {inrK(b.pricePerCar)})
+                ({carsLabel(n)} × {b.lapsPerCar} laps)
               </span>
             </dt>
             <dd className="font-medium whitespace-nowrap tabular-nums">{inr(n * b.pricePerCar)}</dd>
@@ -396,6 +420,14 @@ function BookingSummary({ view, discountPct }: { view: MemberView; discountPct: 
                 Early Bird Discount <span className="whitespace-nowrap">({discountPct}%)</span>
               </dt>
               <dd className="font-medium whitespace-nowrap tabular-nums">− {inr(n * b.discountPerCar)}</dd>
+            </div>
+          ) : null}
+          {b.comboDiscount > 0 ? (
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-muted-foreground">
+                {COMBO_NAME} <span className="whitespace-nowrap">(extra {b.comboPercent}%)</span>
+              </dt>
+              <dd className="font-medium whitespace-nowrap tabular-nums">− {inr(b.comboDiscount)}</dd>
             </div>
           ) : null}
         </dl>
@@ -415,13 +447,20 @@ function PaymentSchedule({ view, toGo }: { view: MemberView; toGo: number }) {
   const b = view.booking!
   const paid = Boolean(b.balancePaidOn)
   const due = view.city.full
+  const forOneCar = b.gameCodeCount < b.cars.length
   const preCars = b.preRegPerCar > 0 ? Math.round(b.preRegAmount / b.preRegPerCar) : b.cars.length
+  const three = b.eventDayAmount > 0
+  const settled = paid && (!three || Boolean(b.eventDayPaidOn))
   const resume = b.openPayment?.kind === "balance" ? b.openPayment.url : null
   return (
     <div className={CARD}>
       <div className="flex flex-col gap-1">
         <h3 className={H3}>Payment schedule</h3>
-        <p className="text-sm leading-relaxed text-muted-foreground">Two payments, both including {view.gstPercent}% GST. Nothing to pay on event day.</p>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {three
+            ? `Three payments including ${view.gstPercent}% GST: pre-register today, pay ${b.secondPercent}% when your city fills, and settle the balance on event day.`
+            : `Two payments, both including ${view.gstPercent}% GST. Nothing to pay on event day.`}
+        </p>
       </div>
       <ol className="flex flex-col divide-y rounded-lg border">
         <li className="flex flex-col gap-3 p-4">
@@ -432,7 +471,8 @@ function PaymentSchedule({ view, toGo }: { view: MemberView; toGo: number }) {
                 <span className={cn(BADGE, "border-transparent bg-secondary text-secondary-foreground")}>Paid</span>
               </p>
               <p className="text-sm leading-relaxed text-muted-foreground">
-                {carsLabel(preCars)} × {inr(b.preRegPerCar)}.{b.preRegPaidOn ? ` Paid on ${onDate(b.preRegPaidOn)}` : ""}
+                {forOneCar ? "" : `${carsLabel(preCars)} × ${inr(b.preRegPerCar)}. `}
+                {b.preRegPaidOn ? `Paid on ${onDate(b.preRegPaidOn)}` : ""}
               </p>
             </div>
             <p className="font-semibold whitespace-nowrap tabular-nums">{inr(b.preRegAmount)}</p>
@@ -442,7 +482,7 @@ function PaymentSchedule({ view, toGo }: { view: MemberView; toGo: number }) {
           <div className="flex items-start justify-between gap-4">
             <div className="flex flex-col gap-1">
               <p className="flex flex-wrap items-center gap-2 font-semibold">
-                Second payment (balance)
+                {three ? `City-fill payment (${b.secondPercent}%)` : "Second payment (balance)"}
                 {paid ? (
                   <span className={cn(BADGE, "border-transparent bg-secondary text-secondary-foreground")}>Paid</span>
                 ) : due ? (
@@ -455,7 +495,7 @@ function PaymentSchedule({ view, toGo }: { view: MemberView; toGo: number }) {
                 {paid
                   ? `Paid on ${onDate(b.balancePaidOn)}`
                   : due
-                    ? `${b.cityName} has filled its ${view.entriesPerCity} entries. Pay the balance to confirm your seats.`
+                    ? `${b.cityName} has filled its ${view.entriesPerCity} entries. Pay ${three ? "this" : "the balance"} to confirm your seats.`
                     : `Due when ${b.cityName} fills its ${view.entriesPerCity} entries. ${toGo} to go.`}
               </p>
             </div>
@@ -468,10 +508,36 @@ function PaymentSchedule({ view, toGo }: { view: MemberView; toGo: number }) {
             <p className="text-sm leading-relaxed text-muted-foreground">{view.balance.reason}</p>
           ) : null}
         </li>
+        {three ? (
+          <li className="flex flex-col gap-3 p-4">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex flex-col gap-1">
+                <p className="flex flex-wrap items-center gap-2 font-semibold">
+                  Event-day balance
+                  {b.eventDayPaidOn ? (
+                    <span className={cn(BADGE, "border-transparent bg-secondary text-secondary-foreground")}>Paid</span>
+                  ) : (
+                    <span className={cn(BADGE, "border-border bg-card text-muted-foreground")}>Upcoming</span>
+                  )}
+                </p>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {b.eventDayPaidOn
+                    ? `Paid on ${onDate(b.eventDayPaidOn)}`
+                    : `Due on event day${paid ? "" : " after the city-fill payment"}. Pay by UPI at the venue.`}
+                </p>
+              </div>
+              <p className="font-semibold whitespace-nowrap tabular-nums">{inr(b.eventDayAmount)}</p>
+            </div>
+          </li>
+        ) : null}
       </ol>
-      {paid ? (
+      {settled ? (
         <p role="status" className="leading-relaxed font-medium">
-          Second payment received. You have paid {inr(b.total)} in full.
+          {three ? "Balance" : "Second payment"} received. You have paid {inr(b.total)} in full.
+        </p>
+      ) : paid ? (
+        <p role="status" className="leading-relaxed font-medium">
+          City-fill payment received. Your seats are confirmed.
         </p>
       ) : null}
     </div>

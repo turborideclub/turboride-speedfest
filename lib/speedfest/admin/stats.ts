@@ -1,7 +1,7 @@
 import "server-only"
 import { pool } from "@/lib/db"
 import { CARS, CITIES } from "../catalog"
-import { getConfig } from "../config"
+import { getConfig, quote } from "../config"
 
 export type DashboardData = {
   drivers: number
@@ -11,7 +11,8 @@ export type DashboardData = {
   refunds: number
   balanceToCome: number
   preRegPerCar: number
-  balancePerCar: number
+  secondPerCar: number
+  eventDayPerCar: number
   entriesPerCar: number
   entriesPerCity: number
   days: { date: string; n: number }[]
@@ -37,8 +38,9 @@ export async function getDashboard(): Promise<DashboardData> {
          (SELECT coalesce(sum(p.amount_paid), 0)::int FROM sf_payments p
             JOIN sf_registrations r ON r.id = p.registration_id
            WHERE p.status = 'paid' AND r.status = 'paid') AS collected,
-         (SELECT coalesce(sum(balance_amount), 0)::int FROM sf_registrations
-           WHERE status = 'paid' AND balance_paid_at IS NULL) AS balance`,
+         (SELECT coalesce(sum(CASE WHEN balance_paid_at IS NULL THEN balance_amount ELSE 0 END
+                            + CASE WHEN event_day_paid_at IS NULL THEN event_day_amount ELSE 0 END), 0)::int
+            FROM sf_registrations WHERE status = 'paid') AS balance`,
     ),
     pool.query<{ city_slug: string; car_slug: string; n: number }>(
       `SELECT city_slug, car_slug, count(*)::int AS n FROM sf_entries
@@ -119,7 +121,7 @@ export async function getDashboard(): Promise<DashboardData> {
     }
   })
 
-  const discountPerCar = Math.round((cfg.pricePerCar * cfg.discountPercent) / 100)
+  const one = quote(1, cfg)
   return {
     drivers: t?.drivers ?? 0,
     entries: t?.entries ?? 0,
@@ -128,7 +130,8 @@ export async function getDashboard(): Promise<DashboardData> {
     refunds: refunds.rows[0]?.n ?? 0,
     balanceToCome: t?.balance ?? 0,
     preRegPerCar: cfg.preRegPerCar,
-    balancePerCar: Math.max(0, cfg.pricePerCar - discountPerCar - cfg.preRegPerCar),
+    secondPerCar: one.second,
+    eventDayPerCar: one.eventDay,
     entriesPerCar: cfg.entriesPerCar,
     entriesPerCity,
     days,

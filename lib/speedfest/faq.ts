@@ -1,5 +1,6 @@
+import { PASSENGER } from "./bonuses"
 import { CONTACT, KM_PER_CAR, DRIVE, inr } from "./catalog"
-import { quote, type PriceConfig } from "./pricing"
+import { COMBO_PACKAGES, quote, type PriceConfig } from "./pricing"
 
 /** FAQ copy from the prototype, with prices and counts taken from the live settings. */
 export function buildFaq(cfg: PriceConfig & { entriesPerCar: number; daysToFill: number }, carCount: number) {
@@ -9,7 +10,7 @@ export function buildFaq(cfg: PriceConfig & { entriesPerCar: number; daysToFill:
     {
       id: "what-you-get",
       question: "What do I get at Speedfest?",
-      answer: `You choose 1 to ${carCount} supercars and drive ${DRIVE.lapsPerCar} laps in each, on a ${DRIVE.lapKm} km lap. That is ${KM_PER_CAR} km per car, or ${KM_PER_CAR * carCount} km if you drive all ${carCount}.`,
+      answer: `You choose 1 to ${carCount} supercars and drive ${DRIVE.lapsPerCar} laps in each, on a ${DRIVE.lapKm} km lap. That is ${KM_PER_CAR} km per car, or ${KM_PER_CAR * carCount} km if you drive all ${carCount}. With all ${carCount} cars you can choose a package of ${COMBO_PACKAGES.map((p) => p.laps).join(" or ")} laps per car.`,
     },
     {
       id: "city-race",
@@ -19,7 +20,7 @@ export function buildFaq(cfg: PriceConfig & { entriesPerCar: number; daysToFill:
     {
       id: "payments",
       question: "When do I pay, and how much?",
-      answer: `${inr(one.preReg)} per car today to pre-register. The balance of ${inr(one.balance)} per car once your city fills its ${perCity} entries. We will notify you by email when it does. Nothing to pay on event day. Total: ${inr(one.total)} per car including GST${cfg.discountPercent > 0 ? `, after the ${cfg.discountPercent}% Early Bird Discount` : ""}.`,
+      answer: `${inr(one.preReg)} per car today to pre-register. When your city fills its ${perCity} entries, pay ${cfg.secondPercent}% of the discounted price (${inr(one.second)} per car). We will notify you by email when it does. Pay the remaining ${inr(one.eventDay)} per car on event day. Total: ${inr(one.total)} per car including GST${cfg.discountPercent > 0 ? `, after the ${cfg.discountPercent}% Early Bird Discount` : ""}.`,
     },
     {
       id: "perks",
@@ -29,7 +30,7 @@ export function buildFaq(cfg: PriceConfig & { entriesPerCar: number; daysToFill:
     {
       id: "game-codes",
       question: "How do the game codes work?",
-      answer: `Turboride COINRUSH is our online racing game at ${CONTACT.gameUrl.replace("https://", "")}. You get 1 game code for each car you register. The top 10 scorers each win an iPhone 18 Pro Max. Note: winners are eligible for their prize only after completing their full payment.`,
+      answer: `Turboride COINRUSH is our online racing game at ${CONTACT.gameUrl.replace("https://", "")}. You get 1 game code for each car you register. If you select all ${carCount} cars and choose to pay ${inr(one.preReg)} today, you get 1 game code. The top 10 scorers each win an iPhone 18 Pro Max. Note: winners are eligible for their prize only after completing their full payment.`,
     },
     {
       id: "city-not-filled",
@@ -56,7 +57,7 @@ export function buildFaq(cfg: PriceConfig & { entriesPerCar: number; daysToFill:
     {
       id: "passengers",
       question: "Can my spouse/friend/child ride with me during the session?",
-      answer: `Yes, for the last ${DRIVE.lapsPerCar - DRIVE.pilotLaps} laps. Our safety pilot sits in the passenger seat for the first ${DRIVE.pilotLaps} laps, and you can take a passenger for the remaining ${DRIVE.lapsPerCar - DRIVE.pilotLaps}. Only you can drive: no drive sharing.`,
+      answer: `Yes, as a bonus when you select all ${carCount} cars; choose it during checkout. You can take a co-passenger (${PASSENGER.minAge}+ years) in up to ${PASSENGER.maxCars} cars. Only you can drive: no drive sharing.`,
     },
     {
       id: "supercar-experience",

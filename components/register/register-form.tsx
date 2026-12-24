@@ -1,12 +1,16 @@
 "use client"
 
 import { ArrowRight, Bell, BellOff, Check, Gift, Loader2, ShieldAlert, ShieldCheck, User } from "lucide-react"
-import { useState, useTransition } from "react"
-import { startPreRegistration } from "@/app/actions/register"
+import { useEffect, useRef, useState, useTransition } from "react"
+import { startBonusOfferAction, startPreRegistration } from "@/app/actions/register"
 import { btn, INPUT, LABEL } from "@/components/ui/btn"
-import { CARS, DRIVE, KM_PER_CAR, carsLabel, inr, inrK } from "@/lib/speedfest/catalog"
-import { quote, type PriceConfig } from "@/lib/speedfest/pricing"
+import { COMBO_NAME, PASSENGER, plural } from "@/lib/speedfest/bonuses"
+import { CARS, DRIVE, carsLabel, inr } from "@/lib/speedfest/catalog"
+import { DEFAULT_COMBO_LAPS, comboPackage, quote, type PriceConfig } from "@/lib/speedfest/pricing"
 import { cn } from "@/lib/utils"
+import { BonusNotice } from "./bonus-timer"
+import { Bonuses, type BonusChoices } from "./bonuses"
+import { ComboPackages } from "./combo-packages"
 
 export type CarAvailability = { id: string; left: number; paused: boolean }
 
@@ -25,6 +29,7 @@ const RADIO_CARD =
 const RADIO_DOT = "size-4 shrink-0 rounded-full border border-input bg-card peer-checked:border-5 peer-checked:border-primary"
 const CHECK_BOX =
   "relative flex size-5 shrink-0 items-center justify-center rounded-[4px] border border-input transition-colors peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50 peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground"
+const NO_BONUSES: BonusChoices = { coupon: false, reels: [], passengerCars: [] }
 const DESC = "text-left text-sm leading-normal font-normal text-muted-foreground"
 
 function PhoneInput(props: { id: string; value: string; onChange: (v: string) => void; hint?: string; invalid?: boolean }) {
@@ -61,14 +66,67 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
   const [tried, setTried] = useState(false)
   const [pending, startTransition] = useTransition()
 
+  // All 5 cars: the package, what to pay today, and the timed bonuses. The offer lives in this page only.
+  const [laps, setLaps] = useState<number>(DEFAULT_COMBO_LAPS)
+  const [payForOne, setPayForOne] = useState(false)
+  const [offer, setOffer] = useState<{ token: string; endsAt: number } | null>(null)
+  const [offerEnded, setOfferEnded] = useState(false)
+  const [choices, setChoices] = useState<BonusChoices>(NO_BONUSES)
+  const offerAsked = useRef(false)
+
+  const endOffer = () => {
+    setOffer(null)
+    setOfferEnded(true)
+    setChoices(NO_BONUSES)
+  }
+
+  useEffect(() => {
+    if (!offer) return
+    const id = setInterval(() => {
+      if (Date.now() >= offer.endsAt) endOffer()
+    }, 250)
+    return () => clearInterval(id)
+  }, [offer])
+
   const isGift = giftingEnabled && forWhom === "gift"
-  const q = quote(picked.length, price)
+  const allCars = picked.length === CARS.length
+  const pkg = allCars ? comboPackage(laps) : undefined
+  const q = quote(picked.length, price, pkg ? { laps, combo: choices.coupon, payForOne } : {})
   const one = quote(1, price)
+  const shown = picked.length ? q : one
+  const km = q.laps * DRIVE.lapKm
   const eligible = license && automatic
   const pickedCars = CARS.filter((c) => picked.includes(c.id))
+  const isOpen = (id: string) => {
+    const a = cars.find((x) => x.id === id)
+    return Boolean(a && !a.paused && a.left > 0)
+  }
+  const openCars = CARS.filter((c) => isOpen(c.id)).map((c) => c.id)
+  const canCombo = openCars.length === CARS.length
+  const comboWord = price.comboDiscountPercent > 0 ? "combo discount" : "combo packages"
+  const cityLeft = Math.max(0, entriesPerCity - city.filled)
+
+  /** Picking all 5 cars starts the 20-minute offer, once. */
+  function pick(ids: string[]) {
+    setPicked(ids)
+    if (ids.length < CARS.length || offerAsked.current) return
+    offerAsked.current = true
+    startBonusOfferAction()
+      .then((o) => {
+        if (o) setOffer({ token: o.token, endsAt: Date.now() + o.msLeft })
+      })
+      .catch(() => {
+        offerAsked.current = false
+      })
+  }
 
   const toggle = (id: string) =>
-    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : CARS.filter((c) => p.includes(c.id) || c.id === id).map((c) => c.id)))
+    pick(picked.includes(id) ? picked.filter((x) => x !== id) : CARS.filter((c) => picked.includes(c.id) || c.id === id).map((c) => c.id))
+
+  function chooseLaps(n: number) {
+    setLaps(n)
+    setChoices((c) => ({ ...c, reels: c.reels.slice(0, comboPackage(n)?.reels ?? 0) }))
+  }
 
   const emailOk = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim())
   const phoneOk = (v: string) => /^[6-9]\d{9}$/.test(v)
@@ -102,10 +160,13 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
         recipient: isGift ? recipient : undefined,
         notifyRecipient: isGift ? notify : false,
         eligibility: { license, automatic },
+        combo: pkg ? { laps, payForOne, bonus: offer ? { token: offer.token, ...choices } : null } : undefined,
+        expectedTotal: q.total,
       })
       if (res.ok) {
         window.location.assign(res.redirectUrl)
       } else {
+        if (res.bonusExpired) endOffer()
         setServerError(res.error)
       }
     })
@@ -122,8 +183,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
           Complete your sign-up
         </h1>
         <p className="text-lg leading-relaxed text-pretty text-muted-foreground">
-          Choose the cars you want to drive in {city.name}, confirm your eligibility and add your details. {inr(price.preRegPerCar)} per car
-          holds your spot today.
+          Choose your cars. {inr(price.preRegPerCar)} per car holds your spot today.
         </p>
       </div>
 
@@ -136,11 +196,41 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                 Choose your cars
               </h2>
               <p className="leading-relaxed text-muted-foreground">
-                Pick 1 to {CARS.length}. Each car is {DRIVE.lapsPerCar} laps for {inr(price.pricePerCar)}.
-                {price.discountPercent > 0 ? ` ${price.discountPercent}% Early Bird Discount if you register today.` : ""} Every car has{" "}
-                {entriesPerCar} entries in {city.name}.
+                Pick 1–{CARS.length} cars.{price.discountPercent > 0 ? ` ${price.discountPercent}% Early Bird Discount.` : ""}
               </p>
             </div>
+            {allCars ? (
+              <div className="flex items-center gap-3">
+                <span aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
+                  <span className="block h-full rounded-full bg-foreground" style={{ width: `${Math.min(100, (city.filled / entriesPerCity) * 100)}%` }} />
+                </span>
+                <span className="text-sm whitespace-nowrap text-muted-foreground">
+                  {cityLeft} of {entriesPerCity} entries left
+                </span>
+              </div>
+            ) : null}
+            {openCars.length > 1 ? (
+              <label className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-dashed bg-card p-3 hover:bg-muted/50 has-checked:border-solid has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:ring-3 has-focus-visible:ring-ring/50 sm:gap-4 sm:px-4">
+                <input
+                  type="checkbox"
+                  className="peer sr-only"
+                  name="all-cars"
+                  checked={openCars.every((id) => picked.includes(id))}
+                  onChange={(e) => pick(e.target.checked ? openCars : [])}
+                />
+                <span aria-hidden="true" className={CHECK_BOX}>
+                  {openCars.every((id) => picked.includes(id)) ? <Check className="size-3.5" /> : null}
+                </span>
+                <span className="flex flex-col gap-0.5">
+                  <span className="font-semibold">{canCombo ? `Select all ${CARS.length} cars` : `Select all ${openCars.length} available cars`}</span>
+                  {canCombo ? (
+                    <span className="text-sm text-muted-foreground">
+                      Unlock the {price.comboDiscountPercent > 0 ? COMBO_NAME : "combo packages"}.
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            ) : null}
             <ul className="flex flex-col gap-3">
               {CARS.map((car) => {
                 const a = cars.find((x) => x.id === car.id) ?? { id: car.id, left: 0, paused: true }
@@ -177,25 +267,47 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                           <span className="flex flex-col gap-1">
                             <span className="font-display text-2xl leading-none font-bold uppercase italic">{car.name}</span>
                             <span className="text-sm font-normal text-muted-foreground">
-                              {car.engine} · {DRIVE.lapsPerCar} laps · {KM_PER_CAR} km
+                              {q.laps} laps · {km} km
                             </span>
                           </span>
-                          <span className="text-lg font-semibold whitespace-nowrap tabular-nums">{inr(price.pricePerCar)}</span>
+                          <span className="text-lg font-semibold whitespace-nowrap tabular-nums">{inr(checked ? q.total / picked.length : price.pricePerCar)}</span>
                         </span>
-                        <span className="flex items-center gap-3">
-                          <span aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
-                            <span className="block h-full rounded-full bg-foreground" style={{ width: `${pct}%` }} />
+                        {allCars ? null : (
+                          <span className="flex items-center gap-3">
+                            <span aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
+                              <span className="block h-full rounded-full bg-foreground" style={{ width: `${pct}%` }} />
+                            </span>
+                            <span className="text-sm font-normal whitespace-nowrap text-muted-foreground">
+                              {a.paused ? "Paused" : a.left <= 0 ? "Full" : `${a.left} of ${entriesPerCar} left`}
+                            </span>
                           </span>
-                          <span className="text-sm font-normal whitespace-nowrap text-muted-foreground">
-                            {a.paused ? "Paused" : a.left <= 0 ? "Full" : `${a.left} of ${entriesPerCar} left`}
-                          </span>
-                        </span>
+                        )}
                       </span>
                     </label>
                   </li>
                 )
               })}
             </ul>
+            {pkg ? (
+              <>
+                <ComboPackages price={price} laps={laps} onLaps={chooseLaps} couponApplied={choices.coupon} offerOpen={Boolean(offer)} />
+                {offer ? (
+                  <Bonuses
+                    endsAt={offer.endsAt}
+                    pkg={pkg}
+                    quote={q}
+                    discountPercent={price.discountPercent}
+                    comboPercent={price.comboDiscountPercent}
+                    value={choices}
+                    onChange={setChoices}
+                  />
+                ) : offerEnded ? (
+                  <p role="status" className="rounded-lg border bg-secondary px-4 py-3 font-medium">
+                    Bonus offer expired.
+                  </p>
+                ) : null}
+              </>
+            ) : null}
             <div
               id="car-pick-status"
               role="status"
@@ -209,11 +321,16 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                   <p className="font-semibold">
                     {carsLabel(picked.length)} picked{" "}
                     <span className="font-normal whitespace-nowrap text-muted-foreground">
-                      · {picked.length * DRIVE.lapsPerCar} laps · {picked.length * KM_PER_CAR} km
+                      · {picked.length * q.laps} laps · {picked.length * km} km
                     </span>
+                    {canCombo && !allCars ? (
+                      <span className="block text-sm font-normal text-muted-foreground">
+                        (Pick {CARS.length - picked.length} more for the {comboWord}.)
+                      </span>
+                    ) : null}
                   </p>
                   <p className="flex items-baseline gap-2 whitespace-nowrap">
-                    {q.discount > 0 ? (
+                    {q.total < q.listPrice ? (
                       <s className="text-sm text-muted-foreground">
                         <span className="sr-only">Was </span>
                         {inr(q.listPrice)}
@@ -271,7 +388,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
               ) : (
                 <ShieldAlert className="size-5 shrink-0" aria-hidden="true" />
               )}
-              {eligible ? "Eligibility confirmed. You are good to go." : "Eligibility pending: confirm both to continue."}
+              {eligible ? "Eligibility confirmed." : "Confirm both to continue."}
             </p>
             <div className="flex flex-col gap-3">
               {[
@@ -351,7 +468,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                       onChange={(e) => setBuyer({ ...buyer, email: e.target.value })}
                     />
                     <p className={DESC} id="driver-email-hint">
-                      We email you when {city.name} fills its {entriesPerCity} entries.
+                      We’ll email you when your city fills.
                     </p>
                   </div>
                   <div className="flex w-full flex-col gap-2">
@@ -457,13 +574,13 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
         {/* Review */}
         <aside aria-labelledby="review-heading" className="flex flex-col gap-6 rounded-xl border bg-card p-5 sm:p-6 lg:col-start-2 lg:row-span-2 lg:row-start-1">
           <h2 id="review-heading" className="text-xl font-semibold text-balance">
-            Review your pre-registration
+            Your booking
           </h2>
           <div className="flex items-center justify-between gap-4 rounded-lg bg-secondary px-4 py-3">
             <div className="flex flex-col">
               <p className="text-sm text-muted-foreground">Your city</p>
               <p className="font-semibold">
-                {city.name} · {city.filled}/{entriesPerCity} entries filled
+                {city.name} · {city.filled}/{entriesPerCity}
               </p>
             </div>
             <a className="shrink-0 text-sm font-medium underline underline-offset-4 hover:text-primary" href="/#register">
@@ -480,12 +597,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                   <li key={car.id} className="flex items-center gap-3">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img alt="" loading="lazy" width={1344} height={756} className="aspect-[16/10] w-16 shrink-0 rounded-md object-cover" src={car.image} />
-                    <div className="flex min-w-0 flex-col">
-                      <p className="font-medium">{car.name}</p>
-                      <p className="text-sm text-muted-foreground">
-                        {DRIVE.lapsPerCar} laps · {KM_PER_CAR} km
-                      </p>
-                    </div>
+                    <p className="min-w-0 font-medium">{car.name}</p>
                   </li>
                 ))}
               </ul>
@@ -496,22 +608,20 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
           <div className="flex flex-col gap-3">
             <h3 className="text-sm font-semibold tracking-wide uppercase">What is included</h3>
             <ul className="flex flex-col gap-2">
-              <li className="flex items-start gap-3">
-                <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
-                {picked.length
-                  ? `${DRIVE.lapsPerCar} laps in ${picked.length === 1 ? "your car" : `each of your ${picked.length} cars`} (${picked.length * KM_PER_CAR} km)`
-                  : `${DRIVE.lapsPerCar} laps in every car you pick`}
-              </li>
-              <li className="flex items-start gap-3">
-                <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
-                Free photoshoot
-              </li>
-              <li className="flex items-start gap-3">
-                <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
-                {picked.length
-                  ? `${picked.length} COINRUSH game code${picked.length === 1 ? "" : "s"} (1 per car)`
-                  : "1 COINRUSH game code for every car you pick"}
-              </li>
+              {[
+                picked.length ? `${q.laps} laps per car · ${picked.length * km} km total` : `${q.laps} laps per car`,
+                "Safety pilot included",
+                "Free photoshoot",
+                picked.length ? plural(q.gameCodes, "COINRUSH game code") : "1 COINRUSH game code per car",
+                ...(pkg && offer
+                  ? [`${plural(pkg.reels, "Instagram reel")} of your choice`, `Passenger laps in up to ${PASSENGER.maxCars} cars`]
+                  : []),
+              ].map((line) => (
+                <li key={line} className="flex items-start gap-3">
+                  <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
+                  {line}
+                </li>
+              ))}
             </ul>
           </div>
           <div className="flex flex-col gap-3">
@@ -519,20 +629,36 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
             <dl className="flex flex-col gap-3">
               <div className="flex items-baseline justify-between gap-4">
                 <dt className="text-muted-foreground">
-                  Speedfest drive{" "}
+                  Original price{" "}
                   <span className="whitespace-nowrap">
-                    ({carsLabel(Math.max(1, picked.length))} × {inrK(price.pricePerCar)})
+                    ({carsLabel(shown.carCount)} × {shown.laps} laps)
                   </span>
                 </dt>
-                <dd className="font-medium whitespace-nowrap tabular-nums">{inr((picked.length ? q : one).listPrice)}</dd>
+                <dd className="font-medium whitespace-nowrap tabular-nums">{inr(shown.listPrice)}</dd>
               </div>
               {price.discountPercent > 0 ? (
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-muted-foreground">
                     Early Bird Discount <span className="whitespace-nowrap">({price.discountPercent}%)</span>
                   </dt>
-                  <dd className="font-medium whitespace-nowrap tabular-nums">− {inr((picked.length ? q : one).discount)}</dd>
+                  <dd className="font-medium whitespace-nowrap tabular-nums">− {inr(shown.discount)}</dd>
                 </div>
+              ) : null}
+              {q.comboDiscount > 0 ? (
+                <>
+                  {price.discountPercent > 0 ? (
+                    <div className="flex items-baseline justify-between gap-4">
+                      <dt className="text-muted-foreground">Price after Early Bird Discount</dt>
+                      <dd className="font-medium whitespace-nowrap tabular-nums">{inr(q.earlyBirdPrice)}</dd>
+                    </div>
+                  ) : null}
+                  <div className="flex items-baseline justify-between gap-4 text-success">
+                    <dt>
+                      {COMBO_NAME} <span className="whitespace-nowrap">(extra {price.comboDiscountPercent}%)</span>
+                    </dt>
+                    <dd className="font-medium whitespace-nowrap tabular-nums">− {inr(q.comboDiscount)}</dd>
+                  </div>
+                </>
               ) : null}
             </dl>
             <div role="separator" aria-orientation="horizontal" className="h-px w-full shrink-0 bg-border" />
@@ -541,7 +667,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                 <p className="font-semibold">Total price</p>
                 <p className="text-sm text-muted-foreground">Including {price.gstPercent}% GST</p>
               </div>
-              <p className="text-xl font-semibold whitespace-nowrap tabular-nums">{inr((picked.length ? q : one).total)}</p>
+              <p className="text-xl font-semibold whitespace-nowrap tabular-nums">{inr(shown.total)}</p>
             </div>
           </div>
           <div className="flex flex-col gap-3">
@@ -550,31 +676,75 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
               <div className="flex flex-col">
                 <p className="font-semibold">Payable today</p>
                 <p className="text-sm text-muted-foreground">
-                  Pre-registration · {picked.length > 1 ? `${picked.length} cars × ${inr(price.preRegPerCar)}` : `${inr(price.preRegPerCar)} per car`}
+                  Pre-registration · {picked.length ? plural(q.gameCodes, "COINRUSH game code") : "per car"}
                 </p>
               </div>
               <p className="font-display text-4xl leading-none font-extrabold whitespace-nowrap text-primary italic">
-                {inr(picked.length ? q.preReg : one.preReg)}
+                {inr(shown.preReg)}
               </p>
             </div>
-            <div className="flex flex-col gap-2 rounded-lg border px-4 py-3">
-              <div className="flex items-baseline justify-between gap-4">
-                <p className="font-semibold text-pretty">
-                  Payable when {city.name} fills its {entriesPerCity} entries
-                </p>
-                {picked.length ? <p className="text-xl font-semibold whitespace-nowrap tabular-nums">{inr(q.balance)}</p> : null}
-              </div>
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                {picked.length ? "Nothing to pay on event day." : "Pick your cars to see the balance."}
-              </p>
+            <div className="flex flex-col rounded-lg border px-4">
+              {[
+                { title: "When your city fills", note: `${price.secondPercent}% of total price`, amount: shown.second },
+                { title: "On event day", note: "Remaining balance", amount: shown.eventDay },
+              ].map((row) => (
+                <div key={row.title} className="flex items-start justify-between gap-4 py-3 not-first:border-t">
+                  <div className="flex flex-col">
+                    <p className="font-semibold">{row.title}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {row.note}
+                      {picked.length ? "" : " · per car"}
+                    </p>
+                  </div>
+                  <p className="text-xl font-semibold whitespace-nowrap tabular-nums">{inr(row.amount)}</p>
+                </div>
+              ))}
             </div>
-            {!picked.length ? <p className="text-sm leading-relaxed text-muted-foreground">Nothing to pay on event day.</p> : null}
-            <p className="text-sm leading-relaxed text-muted-foreground">Both payments include {price.gstPercent}% GST.</p>
           </div>
         </aside>
 
         <div className="lg:col-start-1 lg:row-start-2">
           <div className="flex flex-col gap-6">
+            {pkg ? (
+              <fieldset className="flex flex-col gap-3" aria-describedby="pay-today-hint">
+                <legend className="mb-1 text-lg font-semibold">Choose what to pay today</legend>
+                <p id="pay-today-hint" className={DESC}>
+                  Both options hold the full package.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[false, true].map((forOne) => {
+                    const o = quote(CARS.length, price, { laps, combo: choices.coupon, payForOne: forOne })
+                    return (
+                      <label
+                        key={String(forOne)}
+                        className="flex cursor-pointer items-start gap-3 rounded-lg border border-input bg-card px-4 py-3 has-checked:border-primary has-checked:bg-band-primary has-checked:ring-1 has-checked:ring-primary has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
+                      >
+                        <input
+                          type="radio"
+                          className="peer sr-only"
+                          name="pay-today"
+                          value={forOne ? "one" : "all"}
+                          checked={payForOne === forOne}
+                          onChange={() => setPayForOne(forOne)}
+                        />
+                        <span aria-hidden="true" className={cn(RADIO_DOT, "mt-1.5")} />
+                        <span className="flex flex-col gap-1">
+                          <span className="text-lg font-semibold">Pay {inr(o.preReg)}</span>
+                          <span className="text-sm text-muted-foreground">{plural(o.gameCodes, "COINRUSH game code")}</span>
+                          <span className="text-sm font-medium">{o.gameCodes}x chance to win the iPhone 18 Pro Max</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </fieldset>
+            ) : null}
+            {pkg && offer ? (
+              <BonusNotice
+                endsAt={offer.endsAt}
+                note={price.comboDiscountPercent > 0 && !choices.coupon ? `Apply your ${price.comboDiscountPercent}% coupon above.` : null}
+              />
+            ) : null}
             {error ? (
               <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 font-medium text-destructive">
                 {error}
@@ -588,7 +758,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
                 </>
               ) : (
                 <>
-                  Pay {inr(picked.length ? q.preReg : one.preReg)}
+                  Pay {inr(shown.preReg)}
                   <ArrowRight aria-hidden="true" data-icon="inline-end" />
                 </>
               )}
@@ -598,8 +768,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
               <div className="flex flex-col gap-1">
                 <p className="font-semibold">Turboride promise</p>
                 <p className="text-sm leading-relaxed text-muted-foreground">
-                  If {city.name} does not fill all {entriesPerCity} entries within {daysToFill} days, you get a full refund. If you prefer, you
-                  can take an entry in another city of your choice instead.
+                  If your city does not fill in {daysToFill} days, get a full refund or transfer your entry.
                 </p>
               </div>
             </div>

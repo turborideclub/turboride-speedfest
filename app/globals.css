@@ -32,6 +32,8 @@
   --color-band-neutral: var(--band-neutral);
   --color-band-accent: var(--band-accent);
   --color-band-primary: var(--band-primary);
+  --color-success: var(--success);
+  --color-band-success: var(--band-success);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -67,6 +69,8 @@
   --band-neutral: #e0e7ee;
   --band-accent: #fff0b9;
   --band-primary: #ffe6e2;
+  --success: #005d32;
+  --band-success: #d9fae3;
   --radius: 0.5rem;
 }
 

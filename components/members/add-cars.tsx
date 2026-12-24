@@ -16,8 +16,8 @@ export function AddCars({
   closedReason,
   pricePerCar,
   discountPerCar,
-  preRegPerCar,
-  paidInFull,
+  addCar,
+  secondPaid,
   entriesPerCar,
   entriesPerCity,
   gstPercent,
@@ -29,8 +29,8 @@ export function AddCars({
   closedReason: string | null
   pricePerCar: number
   discountPerCar: number
-  preRegPerCar: number
-  paidInFull: boolean
+  addCar: { today: number; second: number; eventDay: number }
+  secondPaid: boolean
   entriesPerCar: number
   entriesPerCity: number
   gstPercent: number
@@ -45,8 +45,7 @@ export function AddCars({
   if (!addable.length) return null
 
   const n = picked.length
-  const net = pricePerCar - discountPerCar
-  const today = paidInFull ? net : Math.min(net, preRegPerCar)
+  const today = addCar.today
   const discountPct = pricePerCar > 0 ? Math.round((discountPerCar / pricePerCar) * 100) : 0
   const others = addable.length === 1 ? `the ${addable[0].name}` : `any of the other ${addable.length} cars`
 
@@ -149,24 +148,28 @@ export function AddCars({
                 <div className="flex flex-col">
                   <p className="font-semibold">Pay today</p>
                   <p className="text-sm text-muted-foreground">
-                    {paidInFull ? "Paid in full" : "Pre-registration"} · {carsLabel(n)} × {inr(today)}
+                    {!secondPaid ? "Pre-registration" : addCar.eventDay > 0 ? "Pre-registration and city-fill payment" : "Paid in full"} · {carsLabel(n)} × {inr(today)}
                   </p>
                 </div>
                 <p className="text-xl font-semibold tabular-nums">{inr(n * today)}</p>
               </div>
-              {paidInFull ? (
+              {secondPaid && addCar.eventDay <= 0 ? (
                 <p className="text-sm text-muted-foreground">Your booking is paid in full, so new cars are paid in full now.</p>
-              ) : net > today ? (
-                <div className="flex items-baseline justify-between gap-4">
-                  <div className="flex flex-col">
-                    <p>Added to your second payment</p>
-                    <p className="text-sm text-muted-foreground">
-                      Due when {cityName} fills its {entriesPerCity} entries
-                    </p>
-                  </div>
-                  <p className="font-medium tabular-nums">{inr(n * (net - today))}</p>
-                </div>
               ) : null}
+              {[
+                { label: "Added to your city-fill payment", note: `Due when ${cityName} fills its ${entriesPerCity} entries`, amount: addCar.second },
+                { label: "Added to your event-day balance", note: "Paid by UPI at the venue", amount: addCar.eventDay },
+              ]
+                .filter((x) => x.amount > 0)
+                .map((x) => (
+                  <div key={x.label} className="flex items-baseline justify-between gap-4">
+                    <div className="flex flex-col">
+                      <p>{x.label}</p>
+                      <p className="text-sm text-muted-foreground">{x.note}</p>
+                    </div>
+                    <p className="font-medium tabular-nums">{inr(n * x.amount)}</p>
+                  </div>
+                ))}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">Pick at least one car to add.</p>

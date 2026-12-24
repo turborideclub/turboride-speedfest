@@ -4,11 +4,13 @@ import { useState, useTransition } from "react"
 import { saveGlobalAction } from "@/app/admin/actions"
 import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import type { CityControl, GlobalControlsInput } from "@/lib/speedfest/admin/settings"
+import { COMBO_NAME, couponCode } from "@/lib/speedfest/bonuses"
 import { inr } from "@/lib/speedfest/catalog"
+import { COMBO_PACKAGES, quote, type Quote } from "@/lib/speedfest/pricing"
 import { CHECKBOX, Card, Notice, Pill, Switch } from "../ui"
 
 type Opt = { id: string; name: string }
-type NumKey = "entriesPerCar" | "bufferPerCar" | "paidSeatsPerCar" | "daysToFill" | "pricePerCar" | "discountPercent" | "preRegPerCar"
+type NumKey = "entriesPerCar" | "bufferPerCar" | "paidSeatsPerCar" | "daysToFill" | "pricePerCar" | "discountPercent" | "preRegPerCar" | "secondPercent" | "comboDiscountPercent"
 
 export function GlobalControls({ initial, cities, cars }: { initial: GlobalControlsInput; cities: Opt[]; cars: Opt[] }) {
   const [v, setV] = useState(initial)
@@ -20,6 +22,8 @@ export function GlobalControls({ initial, cities, cars }: { initial: GlobalContr
     pricePerCar: String(initial.pricePerCar),
     discountPercent: String(initial.discountPercent),
     preRegPerCar: String(initial.preRegPerCar),
+    secondPercent: String(initial.secondPercent),
+    comboDiscountPercent: String(initial.comboDiscountPercent),
   }))
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const [pending, start] = useTransition()
@@ -30,9 +34,15 @@ export function GlobalControls({ initial, cities, cars }: { initial: GlobalContr
     setV({ ...v, cities: [...v.cities.filter((c) => c.id !== id), { ...city(id), ...patch }] })
   const setAll = (patch: Partial<CityControl>) => setV({ ...v, cities: cities.map((c) => ({ ...city(c.id), ...patch })) })
 
-  const discountPerCar = Math.round((n("pricePerCar") * n("discountPercent")) / 100)
-  const afterDiscount = n("pricePerCar") - discountPerCar
-  const balancePerCar = afterDiscount - n("preRegPerCar")
+  const price = {
+    pricePerCar: n("pricePerCar"),
+    discountPercent: n("discountPercent"),
+    preRegPerCar: n("preRegPerCar"),
+    secondPercent: n("secondPercent"),
+    comboDiscountPercent: n("comboDiscountPercent"),
+  }
+  const one = quote(1, price)
+  const plan = (q: Quote) => `${inr(q.total)}: ${inr(q.preReg)} today, ${inr(q.second)} when the city fills, ${inr(q.eventDay)} on event day`
 
   const save = () =>
     start(async () => {
@@ -46,6 +56,8 @@ export function GlobalControls({ initial, cities, cars }: { initial: GlobalContr
         pricePerCar: n("pricePerCar"),
         discountPercent: n("discountPercent"),
         preRegPerCar: n("preRegPerCar"),
+        secondPercent: n("secondPercent"),
+        comboDiscountPercent: n("comboDiscountPercent"),
       }).catch(() => ({ ok: false as const, error: "Something went wrong. Please try again." }))
       setMsg(r.ok ? { tone: "ok", text: r.message } : { tone: "error", text: r.error })
     })
@@ -153,21 +165,34 @@ export function GlobalControls({ initial, cities, cars }: { initial: GlobalContr
 
       <div className="flex flex-col gap-4 border-t pt-5">
         <h3 className="font-semibold">Pricing per car, including GST</h3>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           {numField({ k: "pricePerCar", label: "Price per car", suffix: "₹" })}
           {numField({ k: "discountPercent", label: "Early Bird Discount", suffix: "%" })}
-          {numField({ k: "preRegPerCar", label: "Pre-registration per car", suffix: "₹" })}
         </div>
-        <p className="text-sm text-muted-foreground">Paid today. The rest is due when the city fills.</p>
+        <h3 className="font-semibold">Payment plan</h3>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {numField({ k: "preRegPerCar", label: "First payment, per car", suffix: "₹", hint: "Paid today, to pre-register." })}
+          {numField({ k: "secondPercent", label: "Second payment", suffix: "%", hint: "Percent of the total price, due when the city fills." })}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          Balance payment: {inr(one.eventDay)} per car. This is what is left of the price, due on event day.
+        </p>
+        <h3 className="font-semibold">All {cars.length} cars</h3>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {numField({
+            k: "comboDiscountPercent",
+            label: COMBO_NAME,
+            suffix: "%",
+            hint: n("comboDiscountPercent") > 0 ? `Extra discount with the coupon ${couponCode(n("comboDiscountPercent"))}, while the 20-minute offer runs.` : "Set to 0, so the coupon is not offered.",
+          })}
+        </div>
         <dl className="divide-y rounded-lg border text-sm">
-          <Line label={`Discount per car (${n("discountPercent")}%)`} value={`- ${inr(discountPerCar)}`} />
-          <Line label="Price per car after the discount" value={inr(afterDiscount)} />
-          <Line label="Balance per car, due when the city fills" value={balancePerCar >= 0 ? inr(balancePerCar) : "Check the amounts"} />
-          <Line label="A driver with 1 car" value={`${inr(afterDiscount)}: ${inr(n("preRegPerCar"))} today, ${inr(Math.max(0, balancePerCar))} later`} />
-          <Line
-            label={`A driver with ${cars.length} cars`}
-            value={`${inr(afterDiscount * cars.length)}: ${inr(n("preRegPerCar") * cars.length)} today, ${inr(Math.max(0, balancePerCar) * cars.length)} later`}
-          />
+          <Line label={`Discount per car (${n("discountPercent")}%)`} value={`- ${inr(one.discountPerCar)}`} />
+          <Line label="Price per car after the discount" value={inr(one.total)} />
+          <Line label="A driver with 1 car" value={plan(one)} />
+          {COMBO_PACKAGES.map((p) => (
+            <Line key={p.laps} label={`All ${cars.length} cars, ${p.laps} laps each, with the coupon`} value={plan(quote(cars.length, price, { laps: p.laps, combo: true }))} />
+          ))}
         </dl>
         <p className="text-sm text-muted-foreground">New prices apply to new bookings. Existing bookings keep the price they were booked at.</p>
       </div>

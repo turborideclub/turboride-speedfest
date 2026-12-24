@@ -4,8 +4,8 @@ import { useState } from "react"
 import { carsLabel, inr, inrK } from "@/lib/speedfest/catalog"
 import { quote, type PriceConfig } from "@/lib/speedfest/pricing"
 
-/** "Your price" box: pick 1 to 5 cars and see today's payment, the balance and the total. */
-export function PriceCalculator({ cfg, maxCars, entriesPerCity }: { cfg: PriceConfig; maxCars: number; entriesPerCity: number }) {
+/** "Your price" box: pick 1 to 5 cars and see the total and the three payments. */
+export function PriceCalculator({ cfg, maxCars }: { cfg: PriceConfig; maxCars: number }) {
   const [count, setCount] = useState(1)
   const q = quote(count, cfg)
   return (
@@ -67,12 +67,12 @@ export function PriceCalculator({ cfg, maxCars, entriesPerCity }: { cfg: PriceCo
             <dd className="font-medium whitespace-nowrap tabular-nums">{inr(q.preReg)}</dd>
           </div>
           <div className="flex items-baseline justify-between gap-4">
-            <dt>When your city fills its {entriesPerCity} entries</dt>
-            <dd className="font-medium whitespace-nowrap tabular-nums">{inr(q.balance)}</dd>
+            <dt>When your city fills ({cfg.secondPercent}% of price)</dt>
+            <dd className="font-medium whitespace-nowrap tabular-nums">{inr(q.second)}</dd>
           </div>
           <div className="flex items-baseline justify-between gap-4">
-            <dt>On event day</dt>
-            <dd className="font-medium whitespace-nowrap tabular-nums">₹0</dd>
+            <dt>Balance on event day</dt>
+            <dd className="font-medium whitespace-nowrap tabular-nums">{inr(q.eventDay)}</dd>
           </div>
         </dl>
       </div>

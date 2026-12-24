@@ -4,7 +4,8 @@
  * The admin can edit the copy; edits are stored in sf_email_templates.
  */
 import { CARS, CITIES, CONTACT, DRIVE, carNames, inr } from "../catalog"
-import { quote } from "../pricing"
+import { plural } from "../bonuses"
+import { quote, type PriceConfig } from "../pricing"
 
 export type TemplateId =
   | "signup"
@@ -25,7 +26,12 @@ export type PlaceholderKey =
   | "entries_left"
   | "paid_amount"
   | "balance_amount"
+  | "event_day_amount"
+  | "event_day_note"
   | "total_amount"
+  | "laps"
+  | "perks"
+  | "game_codes"
   | "added_cars"
   | "all_cars"
   | "added_paid_amount"
@@ -59,10 +65,7 @@ export type TemplateDef = {
 }
 
 /** The event numbers the default copy and the samples are written with. */
-export type CopyConfig = {
-  pricePerCar: number
-  discountPercent: number
-  preRegPerCar: number
+export type CopyConfig = PriceConfig & {
   entriesPerCar: number
   daysToFill: number
 }
@@ -91,6 +94,18 @@ export function entriesPerCity(c: CopyConfig): number {
   return c.entriesPerCar * CARS.length
 }
 
+/** What is left for event day, as one sentence. */
+export function eventDayNote(amount: number, paid: boolean): string {
+  return amount > 0 && !paid
+    ? `Your balance of ${inr(amount)} is due on event day. You pay it at the venue by scanning a UPI QR code.`
+    : "There is nothing left to pay on event day."
+}
+
+/** The discounts and extras on a booking, one per line. */
+export function perkLines(discountPercent: number, bonuses: string[]): string {
+  return [...(discountPercent > 0 ? [`${discountPercent}% Early Bird Discount`] : []), "Free photoshoot", ...bonuses].map((x) => `- ${x}`).join("\n")
+}
+
 export function buildTemplates(c: CopyConfig): TemplateDef[] {
   const perCar = `${inr(c.preRegPerCar)} per car`
   const full = entriesPerCity(c)
@@ -98,7 +113,7 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
   const team = "Team Turboride"
   const help = `Need help? Reply to this email or call ${CONTACT.phoneLabel}.`
   const license = "Bring your physical driving license (LMV) or International Driving Permit."
-  const nothingOnDay = "There is nothing to pay on the day of the event."
+  const eventDay = "{{event_day_note}}"
   const discount = c.discountPercent > 0 ? `${c.discountPercent}% Early Bird Discount` : ""
   const buyer = "asha@example.com"
   return [
@@ -106,7 +121,7 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
       id: "signup",
       group: "Sign-up",
       name: "Pre-registration confirmed",
-      trigger: `Sent as soon as the pre-registration payment (${perCar}) succeeds.`,
+      trigger: `Sent as soon as the pre-registration payment (${perCar}, or ${inr(c.preRegPerCar)} in total with that all-5-cars option) succeeds.`,
       sentTo: "The buyer",
       previewTo: buyer,
       delay: null,
@@ -114,29 +129,30 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
       body: lines(
         "Hi {{first_name}},",
         "",
-        `Your pre-registration for Turboride Speedfest in {{city}} is confirmed. We have received {{paid_amount}} (${perCar}).`,
+        `Your pre-registration for Turboride Speedfest in {{city}} is confirmed. We have received {{paid_amount}}.`,
         "",
-        "Your cars: {{cars}}.",
+        "Your cars: {{cars}} ({{laps}} laps in each).",
         "",
         "What happens next:",
         `1. {{city}} has {{entries_left}} entries left. When it fills all ${full}, we will email you and your second payment of {{balance_amount}} falls due.`,
-        `2. ${nothingOnDay}`,
+        `2. ${eventDay}`,
         "",
         `If {{city}} does not fill all its entries within ${c.daysToFill} days, you get a full refund. If you prefer, you can take an entry in another city of your choice instead.`,
         "",
-        discount ? `Your perks are locked in: a ${discount} and a free photoshoot.` : "Your perk is locked in: a free photoshoot.",
+        "Locked in for you:",
+        "{{perks}}",
         "",
-        `Your ${game} voucher codes, 1 for each car you registered, are in the members area: {{members_link}}`,
+        `You have {{game_codes}} for ${game}. Find them in the members area: {{members_link}}`,
         "",
         team,
       ),
-      placeholders: ["first_name", "city", "cars", "paid_amount", "balance_amount", "entries_left", "members_link"],
+      placeholders: ["first_name", "city", "cars", "laps", "paid_amount", "balance_amount", "event_day_amount", "event_day_note", "total_amount", "entries_left", "perks", "game_codes", "members_link"],
     },
     {
       id: "cars-added",
       group: "Sign-up",
       name: "Cars added to booking",
-      trigger: `Sent as soon as a member adds cars from the members area and the payment (${perCar}) succeeds.`,
+      trigger: "Sent as soon as a member adds cars from the members area and the payment succeeds.",
       sentTo: "The buyer",
       previewTo: buyer,
       delay: null,
@@ -146,7 +162,7 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         "We have added these cars to your Speedfest booking in {{city}}: {{added_cars}}.",
         "",
-        `We have received {{added_paid_amount}} (${perCar}).`,
+        "We have received {{added_paid_amount}}.",
         "",
         "Your cars now: {{all_cars}}.",
         "",
@@ -156,11 +172,11 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         `Your new ${game} voucher codes, 1 for each car you added, are in the members area: {{members_link}}`,
         "",
-        nothingOnDay,
+        eventDay,
         "",
         team,
       ),
-      placeholders: ["first_name", "city", "added_cars", "all_cars", "added_paid_amount", "new_balance_amount", "members_link"],
+      placeholders: ["first_name", "city", "added_cars", "all_cars", "added_paid_amount", "new_balance_amount", "event_day_amount", "event_day_note", "members_link"],
     },
     {
       id: "gift",
@@ -174,7 +190,7 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
       body: lines(
         "Hi {{recipient_first_name}},",
         "",
-        `{{buyer_name}} has pre-registered you for Turboride Speedfest in {{city}}. You will drive ${DRIVE.lapsPerCar} laps in each of these cars: {{cars}}.`,
+        `{{buyer_name}} has pre-registered you for Turboride Speedfest in {{city}}. You will drive {{laps}} laps in each of these cars: {{cars}}.`,
         "",
         "To drive, you need a valid LMV driving license and experience driving an automatic car.",
         "",
@@ -184,7 +200,7 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         team,
       ),
-      placeholders: ["recipient_first_name", "buyer_name", "city", "cars"],
+      placeholders: ["recipient_first_name", "buyer_name", "city", "cars", "laps"],
     },
     {
       id: "login-code",
@@ -221,17 +237,17 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         `{{city}} has filled all ${full} entries, so Speedfest is coming to your city.`,
         "",
-        "Your second payment of {{balance_amount}} is now due. It is the balance for your cars: {{cars}}.",
+        "Your second payment of {{balance_amount}} is now due. It confirms your seats for: {{cars}}.",
         "",
         "Pay here: {{pay_link}}",
         "",
-        nothingOnDay,
+        eventDay,
         "",
         "The venue and date will follow in a separate email.",
         "",
         team,
       ),
-      placeholders: ["first_name", "city", "cars", "balance_amount", "pay_link"],
+      placeholders: ["first_name", "city", "cars", "balance_amount", "event_day_amount", "event_day_note", "pay_link"],
     },
     {
       id: "second-reminder",
@@ -267,15 +283,15 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
       body: lines(
         "Hi {{first_name}},",
         "",
-        "We have received your second payment of {{balance_amount}}. You have now paid {{total_amount}} in full.",
+        "We have received your second payment of {{balance_amount}}. Your seats in {{city}} are confirmed.",
         "",
         `Your ${game} voucher codes are in the members area: {{members_link}}`,
         "",
-        nothingOnDay,
+        eventDay,
         "",
         team,
       ),
-      placeholders: ["first_name", "city", "balance_amount", "total_amount", "members_link"],
+      placeholders: ["first_name", "city", "balance_amount", "event_day_amount", "event_day_note", "total_amount", "members_link"],
     },
     {
       id: "refund",
@@ -317,11 +333,11 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         license,
         "",
-        nothingOnDay,
+        eventDay,
         "",
         team,
       ),
-      placeholders: ["first_name", "city", "cars", "event_date", "venue"],
+      placeholders: ["first_name", "city", "cars", "event_date", "venue", "event_day_amount", "event_day_note"],
     },
     {
       id: "event-reminder",
@@ -341,12 +357,12 @@ export function buildTemplates(c: CopyConfig): TemplateDef[] {
         "",
         license,
         "",
-        nothingOnDay,
+        eventDay,
         "",
         "See you there.",
         team,
       ),
-      placeholders: ["first_name", "city", "cars", "event_date", "venue"],
+      placeholders: ["first_name", "city", "cars", "event_date", "venue", "event_day_amount", "event_day_note"],
     },
   ]
 }
@@ -357,7 +373,12 @@ export const PLACEHOLDER_LABEL: Record<PlaceholderKey, string> = {
   cars: "Cars picked",
   entries_left: "Entries left in the city",
   paid_amount: "Pre-registration paid",
-  balance_amount: "Second payment (balance)",
+  balance_amount: "Second payment, when the city fills",
+  event_day_amount: "Balance due on event day",
+  event_day_note: "Sentence about the event-day balance",
+  laps: "Laps in each car",
+  perks: "List of discounts and bonuses",
+  game_codes: 'Number of voucher codes, such as "5 voucher codes"',
   total_amount: "Total price",
   added_cars: "Cars added",
   all_cars: "Every car in the booking, with the added ones",
@@ -374,29 +395,33 @@ export const PLACEHOLDER_LABEL: Record<PlaceholderKey, string> = {
 }
 
 /** Placeholders a bulk email can use. */
-export const BULK_PLACEHOLDERS: PlaceholderKey[] = ["first_name", "city", "cars", "balance_amount", "members_link", "pay_link"]
+export const BULK_PLACEHOLDERS: PlaceholderKey[] = ["first_name", "city", "cars", "balance_amount", "event_day_amount", "event_day_note", "members_link", "pay_link"]
 
 /** Sample details for the preview and test emails (the prototype's Asha in Goa, 3 cars). */
 export function sampleVars(c: CopyConfig): Vars {
   const city = CITIES.find((x) => x.id === "goa") ?? CITIES[0]
   const mine = ["porsche-911", "lamborghini-huracan", "ferrari-488"]
   const added = CARS.filter((x) => !mine.includes(x.id)).slice(0, 1).map((x) => x.id)
-  const cfg = { pricePerCar: c.pricePerCar, discountPercent: c.discountPercent, preRegPerCar: c.preRegPerCar }
-  const q = quote(mine.length, cfg)
-  const qAdded = quote(added.length, cfg)
-  const qAll = quote(mine.length + added.length, cfg)
+  const q = quote(mine.length, c)
+  const qAdded = quote(added.length, c)
+  const qAll = quote(mine.length + added.length, c)
   return {
     first_name: "Asha",
     city: city.name,
     cars: carNames(mine),
     entries_left: String(Math.max(0, entriesPerCity(c) - 89)),
     paid_amount: inr(q.preReg),
-    balance_amount: inr(q.balance),
+    balance_amount: inr(q.second),
+    event_day_amount: inr(q.eventDay),
+    event_day_note: eventDayNote(q.eventDay, false),
     total_amount: inr(q.total),
+    laps: String(q.laps),
+    perks: perkLines(c.discountPercent, []),
+    game_codes: plural(q.gameCodes, "voucher code"),
     added_cars: carNames(added),
     all_cars: carNames([...mine, ...added]),
     added_paid_amount: inr(qAdded.preReg),
-    new_balance_amount: inr(qAll.balance),
+    new_balance_amount: inr(qAll.second),
     members_link: "[members area link]",
     pay_link: "[payment link]",
     buyer_name: "Asha Rao",

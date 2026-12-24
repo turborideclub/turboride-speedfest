@@ -16,6 +16,7 @@ import {
 import {
   addManualBooking,
   getBooking,
+  markEventDayPaid,
   markRefunded,
   moveBooking,
   resendConfirmation,
@@ -142,6 +143,10 @@ export async function refundAction(id: string, emailBuyer: boolean) {
   return guarded((admin) => markRefunded(admin, String(id), !!emailBuyer))
 }
 
+export async function eventDayPaidAction(id: string, reference: string) {
+  return guarded((admin) => markEventDayPaid(admin, String(id), String(reference ?? "")))
+}
+
 export async function moveAction(id: string, toCity: string) {
   return guarded((admin) => moveBooking(admin, String(id), String(toCity)))
 }
@@ -160,6 +165,9 @@ export async function addBookingAction(input: ManualBookingInput) {
       cars: Array.isArray(input?.cars) ? input.cars.map(String) : [],
       payment: input?.payment === "full" ? "full" : "prereg",
       reference: String(input?.reference ?? ""),
+      combo: input?.combo
+        ? { laps: Number(input.combo.laps), coupon: input.combo.coupon === true, payForOne: input.combo.payForOne === true }
+        : undefined,
     }),
   )
 }

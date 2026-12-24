@@ -5,21 +5,22 @@ import { useState, useTransition } from "react"
 import { addBookingAction } from "@/app/admin/actions"
 import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import { inr } from "@/lib/speedfest/catalog"
-import type { Quote } from "@/lib/speedfest/pricing"
+import { COMBO_PACKAGES, quote, type PriceConfig } from "@/lib/speedfest/pricing"
 import { Modal } from "@/components/ui/modal"
 import { CHECKBOX, Notice, SELECT } from "./ui"
 
 type Opt = { id: string; name: string }
 
-const EMPTY = { name: "", email: "", phone: "", city: "", cars: [] as string[], payment: "prereg" as "prereg" | "full", reference: "" }
+const EMPTY = { name: "", email: "", phone: "", city: "", cars: [] as string[], payment: "prereg" as "prereg" | "full", reference: "", laps: 2, coupon: true, payForOne: false }
 
-export function AddBookingButton({ cities, cars, prices }: { cities: Opt[]; cars: Opt[]; prices: Record<number, Quote> }) {
+export function AddBookingButton({ cities, cars, price }: { cities: Opt[]; cars: Opt[]; price: PriceConfig }) {
   const [open, setOpen] = useState(false)
   const [f, setF] = useState(EMPTY)
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const [pending, start] = useTransition()
-  const q = f.cars.length ? prices[f.cars.length] : null
-  const amount = q ? (f.payment === "full" ? q.total : q.preReg) : 0
+  const allCars = f.cars.length === cars.length
+  const q = f.cars.length ? quote(f.cars.length, price, allCars ? { laps: f.laps, combo: f.coupon, payForOne: f.payForOne } : {}) : null
+  const amount = q ? (f.payment === "full" ? q.preReg + q.second : q.preReg) : 0
 
   const close = () => {
     setOpen(false)
@@ -53,7 +54,16 @@ export function AddBookingButton({ cities, cars, prices }: { cities: Opt[]; cars
             setMsg(null)
             start(async () => {
               try {
-                const r = await addBookingAction(f)
+                const r = await addBookingAction({
+                  name: f.name,
+                  email: f.email,
+                  phone: f.phone,
+                  city: f.city,
+                  cars: f.cars,
+                  payment: f.payment,
+                  reference: f.reference,
+                  combo: allCars ? { laps: f.laps, coupon: f.coupon, payForOne: f.payForOne } : undefined,
+                })
                 if (r.ok) {
                   setMsg({ tone: "ok", text: r.message })
                   setF(EMPTY)
@@ -102,6 +112,29 @@ export function AddBookingButton({ cities, cars, prices }: { cities: Opt[]; cars
               ))}
             </div>
           </fieldset>
+          {allCars ? (
+            <fieldset className="flex flex-col gap-2 rounded-lg border p-3">
+              <legend className={`${LABEL} px-1`}>All {cars.length} cars</legend>
+              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                {COMBO_PACKAGES.map((p) => (
+                  <label key={p.laps} className="flex items-center gap-2">
+                    <input type="radio" name="ab-laps" className={CHECKBOX} checked={f.laps === p.laps} onChange={() => setF({ ...f, laps: p.laps })} />
+                    {p.laps} laps per car
+                  </label>
+                ))}
+              </div>
+              {price.comboDiscountPercent > 0 ? (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className={CHECKBOX} checked={f.coupon} onChange={(e) => setF({ ...f, coupon: e.target.checked })} />
+                  Extra {price.comboDiscountPercent}% Supercar Combo Discount
+                </label>
+              ) : null}
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className={CHECKBOX} checked={f.payForOne} onChange={(e) => setF({ ...f, payForOne: e.target.checked })} />
+                Paid {inr(price.preRegPerCar)} first (1 game code), not {inr(price.preRegPerCar * cars.length)}
+              </label>
+            </fieldset>
+          ) : null}
           <fieldset className="flex flex-col gap-2">
             <legend className={`${LABEL} mb-2`}>Payment to record as paid</legend>
             <label className="flex items-center gap-2">
@@ -114,7 +147,7 @@ export function AddBookingButton({ cities, cars, prices }: { cities: Opt[]; cars
             </label>
             <p className="text-sm text-muted-foreground">
               {q
-                ? `${inr(amount)} for ${f.cars.length} car${f.cars.length === 1 ? "" : "s"}${f.payment === "full" ? " (paid in full)" : `. Balance later: ${inr(q.balance)}`}.`
+                ? `${inr(amount)} for ${f.cars.length} car${f.cars.length === 1 ? "" : "s"}. ${f.payment === "full" ? "" : `When the city fills: ${inr(q.second)}. `}On event day: ${inr(q.eventDay)}.`
                 : "Pick the cars to see the amount."}
             </p>
           </fieldset>

@@ -1,11 +1,11 @@
 import "server-only"
 import { pool } from "@/lib/db"
 import { getAlertAdmin } from "./admin/auth"
-import { CARS, CONTACT, carNames, getCar, getCity, inr } from "./catalog"
-import { getConfig } from "./config"
+import { CONTACT, carNames, getCar, getCity, inr } from "./catalog"
 import { getAdminEmail, sendEmail } from "./email"
 import { loadRegInfo, regVars } from "./emails/automations"
 import { sendTemplate } from "./emails/send"
+import { eventDayNote } from "./emails/templates"
 import { MEMBERS_URL, SITE_URL } from "./urls"
 
 export { MEMBERS_URL, SITE_URL }
@@ -21,11 +21,14 @@ type RegRow = {
   total_amount: number
   balance_amount: number
   balance_paid_at: Date | null
+  event_day_amount: number
+  event_day_paid_at: Date | null
 }
 
 async function loadReg(regId: string) {
   const r = await pool.query<RegRow>(
-    `SELECT id, city_slug, buyer_name, buyer_email, buyer_phone, total_amount, balance_amount, balance_paid_at
+    `SELECT id, city_slug, buyer_name, buyer_email, buyer_phone, total_amount, balance_amount, balance_paid_at,
+            event_day_amount, event_day_paid_at
        FROM sf_registrations WHERE id = $1`,
     [regId],
   )
@@ -50,6 +53,7 @@ export async function sendBalanceEmails(regId: string, amountPaid: number): Prom
   if (!d) return
   const { reg, entries, cityName } = d
   const cars = carNames(entries.map((e) => e.car_slug))
+  const eventDayLeft = reg.event_day_paid_at ? 0 : reg.event_day_amount
   const info = await loadRegInfo(regId)
   if (info) {
     await sendTemplate("second-received", reg.buyer_email, { ...regVars(info), balance_amount: inr(amountPaid), total_amount: inr(reg.total_amount) })
@@ -58,7 +62,7 @@ export async function sendBalanceEmails(regId: string, amountPaid: number): Prom
     `Reference: ${reg.id}`,
     `Buyer: ${reg.buyer_name}, ${reg.buyer_email}, +91 ${reg.buyer_phone}`,
     `Cars: ${cars}`,
-    `Second payment: ${inr(amountPaid)} · Paid in full: ${inr(reg.total_amount)}`,
+    `Second payment: ${inr(amountPaid)} · On event day: ${inr(eventDayLeft)} · Total: ${inr(reg.total_amount)}`,
   ])
 }
 
@@ -78,8 +82,7 @@ export async function sendAddedCarsEmails(regId: string, addedIds: string[], amo
       new_balance_amount: inr(reg.balance_amount),
     })
   } else {
-    // Paid in full already: the new cars are paid in full too, so the default copy (second payment due) does not fit.
-    const cfg = await getConfig()
+    // Second payment already done: the new cars' share of it is paid too, so the default copy does not fit.
     await sendEmail({
       to: reg.buyer_email,
       subject: `${added.length === 1 ? "Car" : "Cars"} added to your Speedfest booking (${reg.id})`,
@@ -90,9 +93,8 @@ export async function sendAddedCarsEmails(regId: string, addedIds: string[], amo
         "",
         `Your cars now: ${carNames(entries.map((e) => e.car_slug))}.`,
         `Total price: ${inr(reg.total_amount)} including GST.`,
-        reg.balance_paid_at
-          ? "You have paid in full. Pick a session for each new car in the members area."
-          : `Second payment: ${inr(reg.balance_amount)}, due when ${cityName} fills its ${cfg.entriesPerCar * CARS.length} entries.`,
+        eventDayNote(reg.event_day_amount, Boolean(reg.event_day_paid_at)),
+        "Your seats are confirmed. Pick a session for each new car in the members area.",
         "",
         `Your new COINRUSH game code${added.length === 1 ? "" : "s"}:`,
         ...added.map((e) => `${getCar(e.car_slug)?.name ?? e.car_slug}: ${e.game_code ?? "(issued shortly)"}`),

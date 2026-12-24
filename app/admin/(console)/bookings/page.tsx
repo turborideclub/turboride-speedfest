@@ -8,7 +8,7 @@ import { btn } from "@/components/ui/btn"
 import { requireAdmin } from "@/lib/speedfest/admin/auth"
 import { PAGE_SIZE, STATUS_LABEL, bookingTotals, listBookings, type BookingFilters as Filters, type BookingStatus } from "@/lib/speedfest/admin/bookings"
 import { CARS, CITIES } from "@/lib/speedfest/catalog"
-import { getConfig, quote } from "@/lib/speedfest/config"
+import { getConfig } from "@/lib/speedfest/config"
 
 export const metadata: Metadata = { title: "Bookings" }
 
@@ -41,7 +41,6 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
     if (p > 1) q.set("page", String(p))
     return `/admin/bookings${q.size ? `?${q}` : ""}`
   }
-  const prices = Object.fromEntries(CARS.map((_, i) => [i + 1, quote(i + 1, cfg)]))
   const from = list.total ? (list.page - 1) * PAGE_SIZE + 1 : 0
   const to = Math.min(list.total, list.page * PAGE_SIZE)
 
@@ -50,7 +49,13 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
       <PageHeader
         title="Bookings"
         lead={`${num.format(totals.drivers)} pre-registered driver${totals.drivers === 1 ? "" : "s"} holding ${num.format(totals.entries)} car entr${totals.entries === 1 ? "y" : "ies"}.${totals.addedLater ? ` ${num.format(totals.addedLater)} of those entries were added after sign-up.` : ""}`}
-        action={<AddBookingButton cities={CITIES.map((c) => ({ id: c.id, name: c.name }))} cars={CARS.map((c) => ({ id: c.id, name: c.name }))} prices={prices} />}
+        action={<AddBookingButton cities={CITIES.map((c) => ({ id: c.id, name: c.name }))} cars={CARS.map((c) => ({ id: c.id, name: c.name }))} price={{
+              pricePerCar: cfg.pricePerCar,
+              discountPercent: cfg.discountPercent,
+              preRegPerCar: cfg.preRegPerCar,
+              secondPercent: cfg.secondPercent,
+              comboDiscountPercent: cfg.comboDiscountPercent,
+            }} />}
       />
 
       <BookingFilters

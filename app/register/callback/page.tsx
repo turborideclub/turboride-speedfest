@@ -1,4 +1,4 @@
-import { ArrowRight, CircleAlert, CircleCheck, Loader2 } from "lucide-react"
+import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2 } from "lucide-react"
 import type { Metadata } from "next"
 import { SiteFooter } from "@/components/landing/site-footer"
 import { AutoRefresh } from "@/components/register/auto-refresh"
@@ -39,6 +39,8 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
   let body: React.ReactNode
   if (result.state === "paid" && reg) {
     const firstName = (reg.isGift ? reg.buyerName : reg.buyerName).split(" ")[0]
+    // All 5 cars with the smaller first payment: one code for the whole booking.
+    const oneCode = reg.gameCodeCount < reg.cars.length
     body = (
       <div role="status" className="mx-auto flex w-full max-w-2xl flex-col gap-8">
         <Heading
@@ -53,22 +55,41 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
               <p className="text-lg font-semibold">{inr(reg.preReg)} received</p>
               <p className="leading-relaxed break-words text-muted-foreground">
                 Your spot in {reg.cityName} is held for the {carNames(reg.cars.map((c) => c.id))}
-                {reg.isGift && reg.recipientName ? `, as a gift for ${reg.recipientName}` : ""}. Next: {inr(reg.balance)} including GST when{" "}
-                {reg.cityName} fills its {entriesPerCity} entries. We will email {reg.buyerEmail} when it does. Nothing to pay on event day.
+                {reg.isGift && reg.recipientName ? `, as a gift for ${reg.recipientName}` : ""}. Next: {inr(reg.balance)}
+                {reg.secondPercent ? ` (${reg.secondPercent}%)` : ""} when {reg.cityName} fills its {entriesPerCity} entries
+                {reg.eventDay > 0 ? `, then ${inr(reg.eventDay)} on event day` : ""}. We will email {reg.buyerEmail} when it does.
               </p>
               <p className="text-sm text-muted-foreground">Reference: {reg.id}</p>
             </div>
           </div>
-          <div className="flex flex-col gap-4 rounded-lg bg-secondary p-4">
-            <div className="flex flex-col gap-2">
-              <p className="font-semibold">Your COINRUSH game codes</p>
+          {reg.bonuses.length ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-primary bg-band-primary p-4">
+              <p className="font-semibold">
+                {reg.bonuses.length} {reg.bonuses.length === 1 ? "bonus" : "bonuses"} locked in
+              </p>
               <ul className="flex flex-col gap-1">
-                {reg.cars.map((c) => (
-                  <li key={c.id} className="flex items-baseline justify-between gap-4">
-                    <span className="text-muted-foreground">{c.name}</span>
-                    <span className="font-mono font-semibold tracking-wide">{c.gameCode ?? "Issued shortly"}</span>
+                {reg.bonuses.map((x) => (
+                  <li key={x} className="flex items-start gap-3">
+                    <Check className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
+                    {x}
                   </li>
                 ))}
+              </ul>
+            </div>
+          ) : null}
+          <div className="flex flex-col gap-4 rounded-lg bg-secondary p-4">
+            <div className="flex flex-col gap-2">
+              <p className="font-semibold">Your COINRUSH game code{reg.gameCodeCount === 1 ? "" : "s"}</p>
+              <ul className="flex flex-col gap-1">
+                {reg.cars.map((c) =>
+                  c.gameCode || !oneCode ? (
+                    <li key={c.id} className="flex items-baseline justify-between gap-4">
+                      <span className="text-muted-foreground">{oneCode ? "Game code" : c.name}</span>
+                      <span className="font-mono font-semibold tracking-wide">{c.gameCode ?? "Issued shortly"}</span>
+                    </li>
+                  ) : null,
+                )}
+                {oneCode && !reg.cars.some((c) => c.gameCode) ? <li>Issued shortly</li> : null}
               </ul>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 We have emailed your confirmation and codes to {reg.buyerEmail}.

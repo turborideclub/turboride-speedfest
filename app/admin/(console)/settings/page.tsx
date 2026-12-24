@@ -43,6 +43,8 @@ export default async function SettingsPage() {
             pricePerCar: cfg.pricePerCar,
             discountPercent: cfg.discountPercent,
             preRegPerCar: cfg.preRegPerCar,
+            secondPercent: cfg.secondPercent,
+            comboDiscountPercent: cfg.comboDiscountPercent,
             cities: CITIES.map((c) => ({ id: c.id, ...states[c.id] })),
           }}
         />
