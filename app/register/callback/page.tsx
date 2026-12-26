@@ -1,5 +1,7 @@
 import { ArrowRight, Check, CircleAlert, CircleCheck, Loader2 } from "lucide-react"
 import type { Metadata } from "next"
+import { createHash } from "node:crypto"
+import { TrackPurchase } from "@/components/analytics/track-purchase"
 import { SiteFooter } from "@/components/landing/site-footer"
 import { AutoRefresh } from "@/components/register/auto-refresh"
 import { SimpleHeader } from "@/components/register/simple-header"
@@ -43,6 +45,12 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
     const oneCode = reg.gameCodeCount < reg.cars.length
     body = (
       <div role="status" className="mx-auto flex w-full max-w-2xl flex-col gap-8">
+        {/* The reference opens this page, so analytics only gets a masked id made from it. */}
+        <TrackPurchase
+          id={createHash("sha256").update(reg.id).digest("hex").slice(0, 16)}
+          value={reg.preReg}
+          items={reg.cars.map((c) => ({ item_id: c.id, item_name: c.name, quantity: 1 }))}
+        />
         <Heading
           eyebrow="Payment successful"
           title={`You are on the grid, ${firstName}`}

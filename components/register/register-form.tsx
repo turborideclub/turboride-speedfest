@@ -7,6 +7,7 @@ import { btn, INPUT, LABEL } from "@/components/ui/btn"
 import { COMBO_NAME, PASSENGER, plural } from "@/lib/speedfest/bonuses"
 import { CARS, DRIVE, carsLabel, inr } from "@/lib/speedfest/catalog"
 import { DEFAULT_COMBO_LAPS, comboPackage, quote, type PriceConfig } from "@/lib/speedfest/pricing"
+import { trackBeginCheckout } from "@/lib/analytics"
 import { cn } from "@/lib/utils"
 import { BonusNotice } from "./bonus-timer"
 import { Bonuses, type BonusChoices } from "./bonuses"
@@ -164,6 +165,7 @@ export function RegisterForm({ city, cars, price, entriesPerCar, entriesPerCity,
         expectedTotal: q.total,
       })
       if (res.ok) {
+        trackBeginCheckout(q.preReg, CARS.filter((c) => picked.includes(c.id)).map((c) => ({ item_id: c.id, item_name: c.name, quantity: 1 })))
         window.location.assign(res.redirectUrl)
       } else {
         if (res.bonusExpired) endOffer()
